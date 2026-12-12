@@ -1,0 +1,13 @@
+name: smoke-mac-latest
+
+on:
+  push:
+    paths:
+      - '.github/workflows/smoke-mac-latest.yml'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: macos-latest
+    steps:
+      - run: sw_vers && xcodebuild -version
