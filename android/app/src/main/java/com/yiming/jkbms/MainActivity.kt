@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -28,7 +29,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 
@@ -72,7 +75,7 @@ fun AppRoot(ble: BleManager) {
         secondary = Jk.accentAlt,
         background = Jk.bg,
         surface = Jk.card,
-        onPrimary = androidx.compose.ui.graphics.Color.White,
+        onPrimary = Color.White,
         onBackground = Jk.label,
         onSurface = Jk.label
     )
@@ -81,14 +84,14 @@ fun AppRoot(ble: BleManager) {
         Scaffold(
             containerColor = Jk.bg,
             bottomBar = {
-                NavigationBar(containerColor = Jk.card, tonalElevation = 0.let { it }) {
+                NavigationBar(containerColor = Jk.card, tonalElevation = 0.dp) {
                     TabItem(Icons.Filled.Speed, "信息", tab == 0) { tab = 0 }
                     TabItem(Icons.Filled.Bluetooth, "蓝牙", tab == 1) { tab = 1 }
                     TabItem(Icons.Filled.Settings, "设置", tab == 2) { tab = 2 }
                 }
             }
-        ) { padding ->
-            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+        ) { innerPadding ->
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 when (tab) {
                     0 -> HomeScreen(ble)
                     1 -> BluetoothScreen(ble)
@@ -100,7 +103,7 @@ fun AppRoot(ble: BleManager) {
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.TabItem(
+private fun RowScope.TabItem(
     icon: ImageVector,
     label: String,
     selected: Boolean,
@@ -109,7 +112,7 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
     NavigationBarItem(
         selected = selected,
         onClick = onClick,
-        icon = { Icon(icon, contentDescription = label) },
+        icon = { Icon(imageVector = icon, contentDescription = label) },
         label = { Text(label, fontSize = 10.sp) },
         colors = NavigationBarItemDefaults.colors(
             selectedIconColor = Jk.accentAlt,
