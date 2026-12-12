@@ -13,6 +13,17 @@ struct HomeView: View {
         GridItem(.flexible(), spacing: 8)
     ]
 
+    @State private var appeared = false
+    @State private var showVoltageDetail = false
+    @State private var showSocDetail = false
+    @State private var showPowerDetail = false
+    @State private var showCurrentDetail = false
+    @State private var showDeltaDetail = false
+    @State private var showTempDetail = false
+    @State private var showCellsDetail = false
+    @State private var showMoreMetrics = false
+    @State private var energyUnitIsKwh = true
+
     private var info: JKCellInfo? { model.latest }
     private var state: EnergyState { energy.state }
     private var socValue: Int { info?.soc ?? 0 }
@@ -21,21 +32,26 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    heroCard
-                    energyCard
-                    gaugeGrid
-                    cellsCard
-                    statusStrip
-                    mosCard
-                    temperatureCard
-                    storageCard
-                    alarmCard
-                    boardCard
+                    heroCard.reveal(0, appeared)
+                    flowCard.reveal(1, appeared)
+                    energyCard.reveal(2, appeared)
+                    gaugeGrid.reveal(3, appeared)
+                    cellsCard.reveal(4, appeared)
+                    stripRow.reveal(5, appeared)
+                    switchRow.reveal(6, appeared)
+                    temperatureCard.reveal(7, appeared)
+                    storageCard.reveal(8, appeared)
+                    moreMetricsCard.reveal(9, appeared)
+                    alarmCard.reveal(10, appeared)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
             }
             .background(Theme.background.ignoresSafeArea())
+            .refreshable {
+                Haptics.soft()
+                ble.retryAuthentication()
+            }
             .navigationTitle(ble.connectedDeviceName.isEmpty ? "储能监控" : ble.connectedDeviceName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -43,10 +59,81 @@ struct HomeView: View {
                     ConnectionBadge()
                 }
             }
+            .onAppear {
+                guard !appeared else { return }
+                withAnimation { appeared = true }
+            }
+            .sheet(isPresented: $showSocDetail) {
+                MetricDetailSheet(
+                    title: "剩余电量",
+                    unit: "%",
+                    values: model.samples.map { $0.soc },
+                    current: Double(socValue),
+                    color: Theme.socColor(socValue),
+                    digits: 0,
+                    footnote: "按保护板上报的 SOC 计算，100% 对应满充容量。"
+                )
+            }
+            .sheet(isPresented: $showVoltageDetail) {
+                MetricDetailSheet(
+                    title: "总电压",
+                    unit: "V",
+                    values: model.samples.map { $0.voltage },
+                    current: info?.totalVoltage,
+                    color: Theme.accent,
+                    digits: 2,
+                    footnote: "总电压 = 各串电压之和，采样直接来自电芯帧。"
+                )
+            }
+            .sheet(isPresented: $showPowerDetail) {
+                MetricDetailSheet(
+                    title: "功率",
+                    unit: "W",
+                    values: model.samples.map { abs($0.power) },
+                    current: info.map { abs($0.power) },
+                    color: stateColor,
+                    digits: 0
+                )
+            }
+            .sheet(isPresented: $showCurrentDetail) {
+                MetricDetailSheet(
+                    title: "电流",
+                    unit: "A",
+                    values: model.samples.map { abs($0.current) },
+                    current: info.map { abs($0.current) },
+                    color: Theme.accentAlt,
+                    digits: 2,
+                    footnote: "充电为正、放电为负，这里统一显示绝对值。"
+                )
+            }
+            .sheet(isPresented: $showDeltaDetail) {
+                MetricDetailSheet(
+                    title: "实时压差",
+                    unit: "mV",
+                    values: model.samples.map { $0.delta * 1000 },
+                    current: info.map { $0.deltaCellVoltage * 1000 },
+                    color: Theme.deltaColor(info?.deltaCellVoltage ?? 0),
+                    digits: 0,
+                    footnote: "最高串与最低串的差值，超过 30 mV 建议查均衡。"
+                )
+            }
+            .sheet(isPresented: $showTempDetail) {
+                MetricDetailSheet(
+                    title: "温度",
+                    unit: "℃",
+                    values: model.samples.map { $0.cellTemp },
+                    current: info?.hottestTemperature,
+                    color: Theme.temperature(info?.hottestTemperature),
+                    digits: 1
+                )
+            }
+            .sheet(isPresented: $showCellsDetail) {
+                CellDetailSheet(info: info)
+            }
         }
     }
 
-    // MARK: - 首屏：左电量表盘、右电压表盘
+    // MARK: - 首屏双表盘
 
     private var heroCard: some View {
         CardBox {
@@ -65,6 +152,11 @@ struct HomeView: View {
                             .foregroundStyle(Theme.secondaryLabel)
                     }
                     .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Haptics.tap()
+                        showSocDetail = true
+                    }
 
                     VStack(spacing: 2) {
                         DialGauge(
@@ -79,33 +171,104 @@ struct HomeView: View {
                             .foregroundStyle(Theme.secondaryLabel)
                     }
                     .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Haptics.tap()
+                        showVoltageDetail = true
+                    }
                 }
 
                 HStack(spacing: 8) {
-                    Text(cellSummary)
-                        .font(.caption2)
-                        .foregroundStyle(Theme.secondaryLabel)
-                    Spacer(minLength: 4)
+                    PulseDot(color: stateColor)
+                        .scaleEffect(0.7)
+                        .frame(width: 20, height: 20)
                     Text(chargeStateText)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(stateColor)
+                    Spacer(minLength: 4)
+                    Text(cellSummary)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryLabel)
                 }
             }
         }
+        .overlay(SheenOverlay(cornerRadius: 14))
     }
 
-    // MARK: - 剩余能量：手机电量条
+    // MARK: - 能量流动
+
+    private var flowCard: some View {
+        CardBox("能量流", trailing: flowCaption) {
+            HStack(spacing: 10) {
+                VStack(spacing: 3) {
+                    Image(systemName: isCharging ? "powerplug.fill" : "leaf.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(isCharging ? Theme.success : Theme.accentAlt)
+                    Text(isCharging ? "输入" : "储能")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.secondaryLabel)
+                }
+                .frame(width: 54)
+
+                VStack(spacing: 4) {
+                    FlowStripes(
+                        active: isCharging || isDischarging,
+                        reverse: isDischarging,
+                        color: stateColor
+                    )
+                    .frame(height: 16)
+                    HStack(spacing: 6) {
+                        Text(info.map { JKFormat.number(abs($0.power), digits: 0) } ?? "--")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(stateColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                        Text("W")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.secondaryLabel)
+                    }
+                }
+
+                VStack(spacing: 3) {
+                    Image(systemName: "battery.100")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.accentAlt)
+                    Text("\(socValue)%")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.secondaryLabel)
+                }
+                .frame(width: 54)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.tap()
+            showPowerDetail = true
+        }
+    }
+
+    private var isCharging: Bool { info?.charging ?? false }
+    private var isDischarging: Bool { info?.discharging ?? false }
+
+    private var flowCaption: String {
+        guard let info else { return "--" }
+        if info.charging { return "充入 \(JKFormat.number(info.current, digits: 2)) A" }
+        if info.discharging { return "放出 \(JKFormat.number(abs(info.current), digits: 2)) A" }
+        return "静置"
+    }
+
+    // MARK: - 剩余能量
 
     private var energyCard: some View {
-        CardBox("剩余能量", trailing: "总 \(fullEnergyText) kWh") {
+        CardBox("剩余能量", trailing: energyUnitIsKwh ? "总 \(fullEnergyText) kWh" : "总 \(fullAhText) Ah") {
             VStack(spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(info.map { JKFormat.number($0.remainingEnergyKwh, digits: 2) } ?? "--")
+                    Text(energyUnitIsKwh ? remainKwhShort : capacityText)
                         .font(.system(size: 30, weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.accentAlt)
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
-                    Text("kWh")
+                    Text(energyUnitIsKwh ? "kWh" : "Ah")
                         .font(.caption)
                         .foregroundStyle(Theme.secondaryLabel)
                     Spacer(minLength: 4)
@@ -122,6 +285,17 @@ struct HomeView: View {
                     energyColumn(title: "满电能量", value: "\(fullEnergyText) kWh")
                     energyColumn(title: "剩余能量", value: "\(remainKwhShort) kWh")
                 }
+
+                Text(energyUnitIsKwh ? "点一下切换成 Ah" : "点一下切换成 kWh")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.secondaryLabel)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.soft()
+            withAnimation(.easeInOut(duration: 0.25)) {
+                energyUnitIsKwh.toggle()
             }
         }
     }
@@ -142,7 +316,7 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - 四个指针卡
+    // MARK: - 四张表盘
 
     private var gaugeGrid: some View {
         LazyVGrid(columns: twoColumns, spacing: 10) {
@@ -155,6 +329,11 @@ struct HomeView: View {
                 caption: chargeStateText,
                 size: 104
             )
+            .onTapGesture {
+                Haptics.tap()
+                showPowerDetail = true
+            }
+
             DialCard(
                 title: "电流",
                 valueText: info.map { JKFormat.number(abs($0.current), digits: 2) } ?? "--",
@@ -164,6 +343,11 @@ struct HomeView: View {
                 caption: currentCaption,
                 size: 104
             )
+            .onTapGesture {
+                Haptics.tap()
+                showCurrentDetail = true
+            }
+
             DialCard(
                 title: "实时压差",
                 valueText: info.map { JKFormat.number($0.deltaCellVoltage * 1000, digits: 0) } ?? "--",
@@ -173,6 +357,11 @@ struct HomeView: View {
                 caption: deltaSummary,
                 size: 104
             )
+            .onTapGesture {
+                Haptics.tap()
+                showDeltaDetail = true
+            }
+
             DialCard(
                 title: "最高温度",
                 valueText: info?.hottestTemperature.map { JKFormat.temperature($0) } ?? "--",
@@ -182,6 +371,10 @@ struct HomeView: View {
                 caption: temperatureCaption,
                 size: 104
             )
+            .onTapGesture {
+                Haptics.tap()
+                showTempDetail = true
+            }
         }
     }
 
@@ -213,13 +406,25 @@ struct HomeView: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.danger)
                 }
+                HStack(spacing: 4) {
+                    Image(systemName: "hand.tap")
+                        .font(.system(size: 9))
+                    Text("点开看每一串的偏差")
+                        .font(.system(size: 9))
+                }
+                .foregroundStyle(Theme.secondaryLabel)
             }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.tap()
+            showCellsDetail = true
         }
     }
 
-    // MARK: - 一行状态条
+    // MARK: - 一行四栏
 
-    private var statusStrip: some View {
+    private var stripRow: some View {
         HStack(spacing: 0) {
             stripItem(title: "剩余容量", value: "\(capacityText) Ah")
             stripSeparator
@@ -256,7 +461,7 @@ struct HomeView: View {
 
     // MARK: - 开关状态
 
-    private var mosCard: some View {
+    private var switchRow: some View {
         CardBox("开关状态") {
             HStack(spacing: 6) {
                 StateChip(title: "充电", active: info?.chargingMosEnabled ?? false)
@@ -268,7 +473,7 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - 温度：六只小指针盘
+    // MARK: - 温度
 
     private var temperatureCard: some View {
         CardBox("温度", trailing: hottestText) {
@@ -280,6 +485,11 @@ struct HomeView: View {
                 miniTempDial(title: "T4", value: info?.temp4)
                 miniTempDial(title: "T5", value: info?.temp5)
             }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.tap()
+            showTempDetail = true
         }
     }
 
@@ -302,7 +512,7 @@ struct HomeView: View {
     // MARK: - 充放电统计
 
     private var storageCard: some View {
-        CardBox("充放电统计", trailing: "实时积分") {
+        CardBox("本次会话", trailing: "实时积分") {
             LazyVGrid(columns: twoColumns, spacing: 8) {
                 MetricCell(title: "本次充入", value: kwh(state.sessionChargedKwh))
                 MetricCell(title: "本次放出", value: kwh(state.sessionDischargedKwh))
@@ -313,9 +523,7 @@ struct HomeView: View {
                 )
                 MetricCell(
                     title: "充电功率",
-                    value: state.chargePowerKw > 0.005
-                        ? JKFormat.number(state.chargePowerKw, digits: 2) + " kW"
-                        : (state.dischargePowerKw > 0.005 ? "-" + JKFormat.number(state.dischargePowerKw, digits: 2) + " kW" : "0.00 kW"),
+                    value: powerText,
                     color: state.chargePowerKw > 0.005 ? Theme.success : Theme.secondaryLabel
                 )
                 MetricCell(title: "预计充满", value: duration(state.minutesToFull))
@@ -326,38 +534,54 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - 告警
+    private var powerText: String {
+        if state.chargePowerKw > 0.005 {
+            return JKFormat.number(state.chargePowerKw, digits: 2) + " kW"
+        }
+        if state.dischargePowerKw > 0.005 {
+            return "-" + JKFormat.number(state.dischargePowerKw, digits: 2) + " kW"
+        }
+        return "0.00 kW"
+    }
 
-    private var alarmCard: some View {
-        let alarms = info?.alarmLabels ?? []
-        let trailingText: String? = alarms.isEmpty ? nil : "\(alarms.count) 项"
-        return CardBox("告警详情", trailing: trailingText) {
-            if alarms.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(Theme.success)
-                    Text(info == nil ? "暂无数据" : "无告警")
-                        .font(.subheadline)
+    // MARK: - 更多指标（可展开）
+
+    private var moreMetricsCard: some View {
+        VStack(spacing: 12) {
+            Button {
+                Haptics.soft()
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                    showMoreMetrics.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                    Text(showMoreMetrics ? "收起板上指标" : "展开板上指标")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.label)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.secondaryLabel)
+                        .rotationEffect(.degrees(showMoreMetrics ? 180 : 0))
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(alarms, id: \.self) { label in
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(Theme.danger)
-                            Text(label)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.label)
-                        }
-                    }
-                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            if showMoreMetrics {
+                boardCard
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .top)),
+                        removal: .opacity
+                    ))
             }
         }
     }
-
-    // MARK: - 板上指标
 
     private var boardCard: some View {
         CardBox("板上指标") {
@@ -391,39 +615,58 @@ struct HomeView: View {
                 )
                 MetricCell(title: "电芯数量", value: info.map { "\($0.enabledCellCount) 串" } ?? "--")
                 MetricCell(title: "电池类型", value: info?.chemistryLabel ?? "--")
-                MetricCell(title: "剩余容量", value: "\(capacityText) Ah")
-                MetricCell(
-                    title: "满充容量",
-                    value: info.map { JKFormat.number($0.fullChargeCapacityAh, digits: 1) + " Ah" } ?? "--"
-                )
+                MetricCell(title: "满充容量", value: info.map { JKFormat.number($0.fullChargeCapacityAh, digits: 1) + " Ah" } ?? "--")
                 MetricCell(title: "满电能量", value: "\(fullEnergyText) kWh")
-                MetricCell(
-                    title: "剩余能量",
-                    value: info.map { JKFormat.number($0.remainingEnergyKwh, digits: 2) + " kWh" } ?? "--"
-                )
                 MetricCell(title: "循环次数", value: info.map { "\($0.cycleCount) 次" } ?? "--")
-                MetricCell(
-                    title: "累计循环容量",
-                    value: info.map { JKFormat.number($0.totalCycleCapacityAh, digits: 0) + " Ah" } ?? "--"
-                )
-                MetricCell(
-                    title: "SOH 健康度",
-                    value: info.map { "\($0.soh) %" } ?? "--",
-                    color: Theme.sohColor(info?.soh ?? 100)
-                )
+                MetricCell(title: "累计循环容量", value: info.map { JKFormat.number($0.totalCycleCapacityAh, digits: 0) + " Ah" } ?? "--")
+                MetricCell(title: "SOH 健康度", value: info.map { "\($0.soh) %" } ?? "--", color: Theme.sohColor(info?.soh ?? 100))
                 MetricCell(title: "运行时间", value: info.map { JKFormat.runtime($0.totalRuntimeSeconds) } ?? "--")
                 MetricCell(title: "充电阶段", value: info.map { "\($0.chargeStatusId)" } ?? "--")
                 MetricCell(title: "应急倒计时", value: info.map { "\($0.emergencyCountdownSeconds) s" } ?? "--")
-                MetricCell(
-                    title: "本次净充安时",
-                    value: info.map { _ in JKFormat.number(state.sessionNetAh, digits: 2) + " Ah" } ?? "--"
-                )
+                MetricCell(title: "本次净充安时", value: info.map { _ in JKFormat.number(state.sessionNetAh, digits: 2) + " Ah" } ?? "--")
                 MetricCell(title: "告警掩码", value: maskText)
             }
         }
     }
 
-    // MARK: - 量程换算
+    // MARK: - 告警
+
+    private var alarmCard: some View {
+        let alarms = info?.alarmLabels ?? []
+        return CardBox("告警详情", trailing: alarms.isEmpty ? nil : "\(alarms.count) 项") {
+            if alarms.isEmpty {
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle()
+                            .fill(Theme.success.opacity(0.14))
+                            .frame(width: 28, height: 28)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Theme.success)
+                    }
+                    Text(info == nil ? "暂无数据" : "无告警")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.secondaryLabel)
+                    Spacer(minLength: 4)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(alarms, id: \.self) { label in
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(Theme.danger)
+                            Text(label)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 量程
 
     private func clampFraction(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
