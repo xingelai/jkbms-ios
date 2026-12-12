@@ -6,29 +6,65 @@ enum Theme {
     static let warning = Color(red: 0.98, green: 0.65, blue: 0.30)
     static let danger = Color(red: 0.96, green: 0.35, blue: 0.36)
     static let success = Color(red: 0.30, green: 0.80, blue: 0.52)
+    static let violet = Color(red: 0.62, green: 0.52, blue: 0.98)
 
     static var background: Color { Color(uiColor: .systemGroupedBackground) }
     static var card: Color { Color(uiColor: .secondarySystemGroupedBackground) }
     static var track: Color { Color(uiColor: .tertiarySystemFill) }
     static var label: Color { Color(uiColor: .label) }
     static var secondaryLabel: Color { Color(uiColor: .secondaryLabel) }
+
+    static func socColor(_ soc: Int) -> Color {
+        if soc <= 15 { return danger }
+        if soc <= 35 { return warning }
+        return success
+    }
+
+    static func temperature(_ value: Double?) -> Color {
+        guard let value, value > -100 else { return secondaryLabel }
+        if value >= 75 { return danger }
+        if value >= 60 { return warning }
+        return label
+    }
+
+    static func deltaColor(_ delta: Double) -> Color {
+        if delta >= 0.08 { return danger }
+        if delta >= 0.04 { return warning }
+        return secondaryLabel
+    }
+
+    static func sohColor(_ soh: Int) -> Color {
+        if soh < 70 { return danger }
+        if soh < 85 { return warning }
+        return success
+    }
 }
 
 struct CardBox<Content: View>: View {
     private let title: String?
+    private let trailing: String?
     private let content: Content
 
-    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, trailing: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.trailing = trailing
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let title {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.secondaryLabel)
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.secondaryLabel)
+                    Spacer(minLength: 4)
+                    if let trailing {
+                        Text(trailing)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.secondaryLabel)
+                    }
+                }
             }
             content
         }
@@ -43,11 +79,12 @@ struct HeroNumber: View {
     let value: String
     let unit: String
     var color: Color = Theme.label
+    var size: CGFloat = 36
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(value)
-                .font(.system(size: 36, weight: .bold, design: .rounded))
+                .font(.system(size: size, weight: .bold, design: .rounded))
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
@@ -115,70 +152,57 @@ struct MetricCell: View {
     }
 }
 
-struct StateChip: View {
+/// 带实时走势线的小卡，首页一格一个指标。
+struct MiniTrendCard: View {
     let title: String
-    let active: Bool
+    let value: String
+    let unit: String
+    let values: [Double]
+    var color: Color = Theme.accent
+    var sparklineHeight: CGFloat = 32
 
     var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(active ? Theme.success : Theme.track)
-                .frame(width: 7, height: 7)
+        VStack(alignment: .leading, spacing: 5) {
             Text(title)
-                .font(.caption)
-                .foregroundStyle(active ? Theme.label : Theme.secondaryLabel)
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
+                .lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 19, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.label)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                Text(unit)
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.secondaryLabel)
+            }
+            Sparkline(values: values, color: color, height: sparklineHeight)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Theme.card, in: Capsule())
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
-/// 半环仪表，保留给需要指针感的数据源。
-struct ArcGauge: View {
-    let fraction: Double
-    let valueText: String
-    let unit: String
-    let caption: String
-    let color: Color
-
-    private var clamped: Double {
-        guard fraction.isFinite else { return 0 }
-        return min(max(fraction, 0), 1)
-    }
+struct StateChip: View {
+    let title: String
+    let active: Bool
+    var activeColor: Color = Theme.success
 
     var body: some View {
-        ZStack {
-            ZStack {
-                Circle()
-                    .trim(from: 0.12, to: 0.88)
-                    .stroke(Theme.track, style: StrokeStyle(lineWidth: 18, lineCap: .round))
-                Circle()
-                    .trim(from: 0.12, to: 0.12 + 0.76 * clamped)
-                    .stroke(
-                        AngularGradient(
-                            gradient: Gradient(colors: [color.opacity(0.55), color]),
-                            center: .center
-                        ),
-                        style: StrokeStyle(lineWidth: 18, lineCap: .round)
-                    )
-            }
-            .rotationEffect(.degrees(90))
-            VStack(spacing: 2) {
-                Text(valueText)
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                Text(unit)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.secondaryLabel)
-                Text(caption)
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondaryLabel)
-            }
+        HStack(spacing: 5) {
+            Circle()
+                .fill(active ? activeColor : Theme.track)
+                .frame(width: 6, height: 6)
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(active ? Theme.label : Theme.secondaryLabel)
         }
-        .frame(width: 210, height: 210)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(Theme.track.opacity(0.35), in: Capsule())
     }
 }
 
@@ -204,13 +228,15 @@ struct RingGauge: View {
                 .trim(from: 0, to: clamped)
                 .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            HStack(alignment: .firstTextBaseline, spacing: 1) {
-                Text(valueText)
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text(unit)
-                    .font(.caption2)
+            VStack(spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                    Text(valueText)
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                    Text(unit)
+                        .font(.caption2)
+                }
+                .foregroundStyle(Theme.label)
             }
-            .foregroundStyle(Theme.label)
         }
         .frame(width: size, height: size)
     }
@@ -333,35 +359,5 @@ struct CellBars: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .frame(height: 104)
-    }
-}
-
-enum GaugeData {
-    static func make(source: GaugeSource, info: JKCellInfo?) -> (fraction: Double, value: String, unit: String, caption: String, color: Color) {
-        guard let info else {
-            return (fraction: 0, value: "--", unit: "", caption: "未连接", color: Theme.accent)
-        }
-        switch source {
-        case .current:
-            let reference = max(50.0, abs(info.current) * 1.2)
-            let caption = info.current < -0.05 ? "放电" : (info.current > 0.05 ? "充电" : "静置")
-            return (fraction: abs(info.current) / reference, value: JKFormat.number(info.current, digits: 2), unit: "A", caption: caption, color: info.current < 0 ? Theme.warning : Theme.success)
-        case .power:
-            let reference = max(500.0, abs(info.power) * 1.2)
-            let caption = info.power < 0 ? "输出" : (info.power > 0 ? "输入" : "静置")
-            return (fraction: abs(info.power) / reference, value: JKFormat.number(info.power, digits: 0), unit: "W", caption: caption, color: info.power < 0 ? Theme.warning : Theme.success)
-        case .soc:
-            return (fraction: Double(info.soc) / 100.0, value: "\(info.soc)", unit: "%", caption: "剩余电量", color: socColor(info.soc))
-        case .voltage:
-            let cellCount = max(info.enabledCellCount, 1)
-            let reference = Double(cellCount) * 3.65
-            return (fraction: info.totalVoltage / reference, value: JKFormat.number(info.totalVoltage, digits: 2), unit: "V", caption: "总电压", color: Theme.accent)
-        }
-    }
-
-    static func socColor(_ soc: Int) -> Color {
-        if soc <= 15 { return Theme.danger }
-        if soc <= 35 { return Theme.warning }
-        return Theme.success
     }
 }

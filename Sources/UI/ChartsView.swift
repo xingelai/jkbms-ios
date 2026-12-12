@@ -46,7 +46,7 @@ struct MetricChart: View {
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { _ in
                 AxisGridLine()
-                AxisValueLabel(format: .dateTime.hour().minute().second())
+                AxisValueLabel(format: .dateTime.hour().minute())
             }
         }
         .chartYAxis {
@@ -67,12 +67,13 @@ struct ChartsView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var metric: ChartMetric = .voltage
-    @State private var secondsMetric: ChartMetric = .current
+    @State private var secondMetric: ChartMetric = .power
     @State private var showAll = false
+    @State private var windowMinutes = 5
 
     private var visibleSamples: [TrendSample] {
         if showAll { return model.samples }
-        let cutoff = Date().addingTimeInterval(-60)
+        let cutoff = Date().addingTimeInterval(-Double(windowMinutes) * 60)
         return model.samples.filter { $0.date >= cutoff }
     }
 
@@ -89,8 +90,37 @@ struct ChartsView: View {
         case .current: return sample.current
         case .power: return sample.power
         case .soc: return sample.soc
-        case .speed: return sample.speed
+        case .capacity: return sample.capacity
+        case .delta: return sample.delta * 1000
+        case .mosTemp: return sample.mosTemp
+        case .cellTemp: return sample.cellTemp
         case .energy: return sample.energy
+        }
+    }
+
+    private func chips(_ selection: Binding<ChartMetric>) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(ChartMetric.allCases) { item in
+                    Button {
+                        selection.wrappedValue = item
+                    } label: {
+                        Text(item.title)
+                            .font(.caption)
+                            .foregroundStyle(selection.wrappedValue == item ? Theme.accent : Theme.secondaryLabel)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                selection.wrappedValue == item
+                                    ? Theme.accent.opacity(0.16)
+                                    : Theme.track.opacity(0.3),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 1)
         }
     }
 
@@ -98,31 +128,29 @@ struct ChartsView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    CardBox("主指标") {
-                        Picker("主指标", selection: $metric) {
-                            ForEach(ChartMetric.allCases) { item in
-                                Text(item.title).tag(item)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                    CardBox("主指标", trailing: metric.unit) {
+                        chips($metric)
                         MetricChart(points: points(for: metric), metric: metric)
-                        Text("单位：\(metric.unit) · 样本 \(points(for: metric).count) / 共 \(model.samples.count)")
+                        Text("样本 \(points(for: metric).count) 个 · 共记录 \(model.samples.count) 个")
                             .font(.caption2)
                             .foregroundStyle(Theme.secondaryLabel)
                     }
 
-                    CardBox("副指标") {
-                        Picker("副指标", selection: $secondsMetric) {
-                            ForEach(ChartMetric.allCases) { item in
-                                Text(item.title).tag(item)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        MetricChart(points: points(for: secondsMetric), metric: secondsMetric)
+                    CardBox("副指标", trailing: secondMetric.unit) {
+                        chips($secondMetric)
+                        MetricChart(points: points(for: secondMetric), metric: secondMetric)
                     }
 
                     CardBox("记录") {
+                        Picker("时间窗口", selection: $windowMinutes) {
+                            Text("1 分钟").tag(1)
+                            Text("5 分钟").tag(5)
+                            Text("30 分钟").tag(30)
+                        }
+                        .pickerStyle(.segmented)
+
                         Toggle("显示全程（最多 7200 个样本）", isOn: $showAll)
+
                         Button(role: .destructive) {
                             model.clearSamples()
                         } label: {

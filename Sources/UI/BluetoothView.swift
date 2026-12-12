@@ -15,8 +15,8 @@ struct BluetoothView: View {
                     if !ble.devices.isEmpty {
                         deviceCard
                     }
-                    passwordCard
                     linkCard
+                    passwordCard
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -40,15 +40,36 @@ struct BluetoothView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.label)
             }
-            HStack(spacing: 16) {
-                infoPair("设备", ble.connectedDeviceName.isEmpty ? "--" : ble.connectedDeviceName)
-                infoPair("数据帧", "\(ble.frameCount)")
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                MetricCell(title: "设备", value: ble.connectedDeviceName.isEmpty ? "--" : ble.connectedDeviceName)
+                MetricCell(title: "数据命令", value: ble.activeCommand)
+                MetricCell(title: "实时帧率", value: JKFormat.number(ble.framesPerSecond, digits: 1) + " fps")
+                MetricCell(
+                    title: "首帧延迟",
+                    value: ble.firstFrameLatencyMs.map { "\($0) ms" } ?? "--"
+                )
+                MetricCell(title: "累计数据帧", value: "\(ble.frameCount)")
+                MetricCell(
+                    title: "密码校验",
+                    value: passwordText,
+                    color: ble.passwordAccepted == false ? Theme.warning : Theme.label
+                )
             }
+
             if let last = ble.lastFrameAt {
                 Text("最后数据：\(last.formatted(date: .omitted, time: .standard))")
                     .font(.caption2)
                     .foregroundStyle(Theme.secondaryLabel)
             }
+        }
+    }
+
+    private var passwordText: String {
+        switch ble.passwordAccepted {
+        case .some(true): return "通过"
+        case .some(false): return "不一致"
+        case .none: return "未校验"
         }
     }
 
@@ -58,18 +79,6 @@ struct BluetoothView: View {
         case .failed: return Theme.danger
         case .connecting, .waitingPassword: return Theme.warning
         default: return Theme.track
-        }
-    }
-
-    private func infoPair(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
-            Text(value)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Theme.label)
-                .lineLimit(1)
         }
     }
 
@@ -112,7 +121,7 @@ struct BluetoothView: View {
     }
 
     private var deviceCard: some View {
-        CardBox("附近的设备（\(ble.devices.count)）") {
+        CardBox("附近的设备", trailing: "\(ble.devices.count) 台") {
             VStack(spacing: 8) {
                 ForEach(ble.devices) { device in
                     HStack(spacing: 10) {
@@ -138,10 +147,37 @@ struct BluetoothView: View {
         }
     }
 
+    private var linkCard: some View {
+        CardBox("数据刷新") {
+            Picker("轮询频率", selection: $settings.pollRate) {
+                ForEach(PollRate.allCases) { rate in
+                    Text(rate.title).tag(rate)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text("\(settings.pollRate.title)：\(settings.pollRate.subtitle)。极速档数据最跟手，耗电略高；省电档适合长期挂机看储能。")
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
+
+            Picker("数据命令", selection: $settings.commandMode) {
+                ForEach(CommandMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text("自动模式会先用 0x96 探测，200 ms 内没回包立刻换 0x92，收到数据后锁定可用命令，不再逐帧来回切。")
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
+
+            Toggle("断开后自动重连", isOn: $settings.autoReconnect)
+                .font(.footnote)
+        }
+    }
+
     private var passwordCard: some View {
         CardBox("设备密码") {
             HStack(spacing: 10) {
-                TextField("请输入保护板密码", text: $passwordDraft)
+                TextField("保护板密码（可留空）", text: $passwordDraft)
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -152,35 +188,9 @@ struct BluetoothView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
             }
-            Text("连接后应用会读取设备信息帧并比对密码，验证通过才会开始拉取电池数据。")
+            Text("密码只做本地比对，用于提示是否与保护板一致；只读的电池数据不依赖密码，连上就会出数。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
-        }
-    }
-
-    private var linkCard: some View {
-        CardBox("连接偏好") {
-            Picker("数据命令", selection: $settings.commandMode) {
-                ForEach(CommandMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            Text("极空固件对 0x96 / 0x92 的响应不完全一致：自动模式会交替尝试，收到数据后锁定可用命令。")
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
-
-            Toggle("断开后自动重连", isOn: $settings.autoReconnect)
-                .font(.footnote)
-
-            Button(role: .destructive) {
-                ble.forgetDevice()
-                passwordDraft = ""
-            } label: {
-                Text("忘记此设备与密码")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
         }
     }
 }
