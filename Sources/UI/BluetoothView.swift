@@ -46,40 +46,48 @@ struct BluetoothView: View {
                 MetricCell(title: "数据命令", value: ble.activeCommand)
                 MetricCell(title: "电芯帧", value: "\(ble.cellFrameCount)")
                 MetricCell(title: "其它帧", value: "\(ble.otherFrameCount)")
+                MetricCell(title: "设置帧", value: "\(ble.settingsFrameCount)")
                 MetricCell(title: "已发请求", value: "\(ble.txCount)")
                 MetricCell(
                     title: "无回包",
                     value: "\(ble.timeoutCount)",
                     color: ble.timeoutCount > 0 ? Theme.warning : Theme.label
                 )
-                MetricCell(title: "实时帧率", value: JKFormat.number(ble.framesPerSecond, digits: 1) + " fps")
+                MetricCell(title: "电芯帧率", value: JKFormat.number(ble.framesPerSecond, digits: 1) + " /s")
                 MetricCell(
                     title: "首帧延迟",
                     value: ble.firstFrameLatencyMs.map { "\($0) ms" } ?? "--"
                 )
                 MetricCell(title: "最后帧类型", value: ble.lastFrameTypeText)
-                MetricCell(title: "帧头", value: ble.lastFrameHeadText)
-                MetricCell(
-                    title: "密码校验",
-                    value: passwordText,
-                    color: ble.passwordAccepted == false ? Theme.warning : Theme.label
-                )
+                MetricCell(title: "密码校验", value: passwordText, color: ble.passwordAccepted == false ? Theme.warning : Theme.label)
                 MetricCell(
                     title: "自动重建",
                     value: "\(ble.recoveryCount) 次",
                     color: ble.recoveryCount > 0 ? Theme.warning : Theme.label
                 )
+                MetricCell(title: "探测档位", value: ble.probeStageText)
+                MetricCell(title: "写入方式", value: ble.writeTypeText)
             }
 
-            if let last = ble.lastFrameAt {
-                Text("最后数据：\(last.formatted(date: .omitted, time: .standard))")
-                    .font(.caption2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("最后发送：\(ble.lastTxHex)")
+                    .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(Theme.secondaryLabel)
-            }
-            if let sent = ble.lastSendAt {
-                Text("最后发送：\(sent.formatted(date: .omitted, time: .standard))")
-                    .font(.caption2)
+                    .lineLimit(2)
+                Text("最后接收：\(ble.lastRxHex)")
+                    .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(Theme.secondaryLabel)
+                    .lineLimit(2)
+                if let last = ble.lastFrameAt {
+                    Text("最后数据：\(last.formatted(date: .omitted, time: .standard))")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryLabel)
+                }
+                if let sent = ble.lastSendAt {
+                    Text("最后发送：\(sent.formatted(date: .omitted, time: .standard))")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondaryLabel)
+                }
             }
         }
     }
@@ -181,7 +189,7 @@ struct BluetoothView: View {
                 }
             }
             .pickerStyle(.segmented)
-            Text("当前：\(settings.pollRate.subtitle)。一条请求在途，收到回包才发下一条。")
+            Text("当前：\(settings.pollRate.subtitle)。按固定节奏发请求，不因单次没回包就停手。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
 
@@ -191,7 +199,7 @@ struct BluetoothView: View {
                 }
             }
             .pickerStyle(.segmented)
-            Text("自动：先发 0x96（安卓原版用这条），4 秒没收到电芯帧才改试 0x92，收到数据后锁定。")
+            Text("自动：按 0x96/无响应 → 0x92/无响应 → 0x96/有响应 → 0x92/有响应 逐档试，哪一档最先出电芯帧就锁死哪一档。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
 
@@ -207,7 +215,7 @@ struct BluetoothView: View {
             .buttonStyle(.borderless)
             .tint(Theme.accent)
 
-            Text("断流 6 秒或连续 3 次无回包时，会自动重开通知订阅重建通道。")
+            Text("8 秒没有电芯数据会重建一次通道；每个连接最多自动重建 2 次，之后不再自动折腾。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
         }
