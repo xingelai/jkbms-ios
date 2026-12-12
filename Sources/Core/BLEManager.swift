@@ -23,15 +23,17 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     static let serviceUUID = CBUUID(string: "0000FFE0-0000-1000-8000-00805F9B34FB")
     static let characteristicUUID = CBUUID(string: "0000FFE1-0000-1000-8000-00805F9B34FB")
 
-    /// 节奏常量：和安卓原版一致——一条请求在途，回包或超时后才发下一条。
     private enum Timing {
-        static let requestTimeout: TimeInterval = 1.6
+        static let requestTimeout: TimeInterval = 1.0
         static let minGap: TimeInterval = 0.05
         static let handshakeFallback: TimeInterval = 0.7
         static let probeSwitch: TimeInterval = 4.0
         static let reconnectDelay: TimeInterval = 1.5
         static let scanLimit: TimeInterval = 20.0
         static let connectLimit: TimeInterval = 15.0
+        static let stallLimit: TimeInterval = 6.0
+        static let recoveryCooldown: TimeInterval = 5.0
+        static let writeReadyGrace: TimeInterval = 0.4
     }
 
     @Published private(set) var devices: [JKDevice] = []
@@ -40,7 +42,11 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published private(set) var connectedDeviceName: String = ""
     @Published private(set) var cellFrameCount: Int = 0
     @Published private(set) var otherFrameCount: Int = 0
+    @Published private(set) var txCount: Int = 0
+    @Published private(set) var timeoutCount: Int = 0
+    @Published private(set) var recoveryCount: Int = 0
     @Published private(set) var lastFrameAt: Date?
+    @Published private(set) var lastSendAt: Date?
     @Published private(set) var framesPerSecond: Double = 0
     @Published private(set) var firstFrameLatencyMs: Int?
     @Published private(set) var passwordAccepted: Bool?
@@ -63,19 +69,24 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var buffer: [UInt8] = []
     private var counter: UInt8 = 0
 
-    /// 40 ms 心跳：驱动设备列表刷新、发送节流、帧率统计。
     private var heartbeat: DispatchSourceTimer?
     private var heartbeatTick = 0
 
     private var requestSentAt: Date?
     private var nextSendAt = Date.distantPast
     private var awaitingWriteReady = false
+    private var writeBlockedSince: Date?
     private var commandInUse: JKCommand = .cellInfoPrimary
     private var lastCellCommand: JKCommand = .cellInfoPrimary
     private var lockedCommand: JKCommand?
     private var streamStartAt: Date?
+    private var lastCellFrameAt: Date?
     private var lastProbeSwitchAt = Date.distantPast
     private var frameDates: [Date] = []
+
+    private var consecutiveTimeouts = 0
+    private var recovering = false
+    private var lastRecoveryAt = Date.distantPast
 
     private var deviceInfoReceived = false
     private var deviceInfoSends = 0
@@ -165,7 +176,11 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func reconnectSavedDevice() {
         guard !settings.lastDeviceID.isEmpty,
-              let uuid = UUID(uuidString: settings.lastDeviceID) else { return }
+              let uuid = UUID(uuidString: settings.lastDeviceID) else {
+            statusText = "还没有连接过设备，先扫描一次"
+            startScan()
+            return
+        }
         let found = central.retrievePeripherals(withIdentifiers: [uuid])
         guard let peripheral = found.first else {
             statusText = "上次的设备不在附近，请重新扫描"
@@ -211,6 +226,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
         if heartbeatTick % 25 == 0 {
             refreshRate()
+            checkStall()
         }
         drivePolling()
     }
@@ -244,10 +260,21 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         let now = Date()
         if let sentAt = requestSentAt, now.timeIntervalSince(sentAt) > Timing.requestTimeout {
             requestSentAt = nil
+            timeoutCount += 1
+            consecutiveTimeouts += 1
             noteProbeFailure(at: now)
+            if consecutiveTimeouts >= 3 {
+                recoverStream(reason: "连续 3 次请求无回包")
+                return
+            }
         }
 
-        // 关键：同一时刻只允许一条请求在途。叠发请求是固件主动断链的常见原因。
+        if awaitingWriteReady, let since = writeBlockedSince,
+           now.timeIntervalSince(since) > Timing.writeReadyGrace {
+            awaitingWriteReady = false
+            writeBlocked = false
+        }
+
         if requestSentAt != nil { return }
         guard now >= nextSendAt else { return }
         sendCellRequest()
@@ -280,19 +307,23 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func send(command: JKCommand) -> Bool {
         guard let peripheral = target, let characteristic = writeCharacteristic else { return false }
         let withoutResponse = characteristic.properties.contains(.writeWithoutResponse)
-        // 无响应写的缓冲满了还硬写，iOS 会直接把链路断掉，这里必须等回调。
         if withoutResponse, !peripheral.canSendWriteWithoutResponse {
             awaitingWriteReady = true
             writeBlocked = true
+            writeBlockedSince = Date()
             return false
         }
         counter = counter &+ 1
         let payload = JKProtocol.makeCommand(command, counter: counter)
         peripheral.writeValue(payload, for: characteristic, type: withoutResponse ? .withoutResponse : .withResponse)
         requestSentAt = Date()
+        lastSendAt = requestSentAt
+        txCount += 1
         let gap = max(Timing.minGap, settings.pollRate.seconds)
         nextSendAt = Date().addingTimeInterval(gap)
+        awaitingWriteReady = false
         writeBlocked = false
+        writeBlockedSince = nil
         if command == .deviceInfo {
             deviceInfoSends += 1
         } else {
@@ -303,11 +334,15 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     private func beginStream() {
         streamStartAt = Date()
+        lastCellFrameAt = nil
         firstFrameLatencyMs = nil
         lockedCommand = nil
         requestSentAt = nil
         nextSendAt = .distantPast
         awaitingWriteReady = false
+        writeBlocked = false
+        writeBlockedSince = nil
+        consecutiveTimeouts = 0
         commandInUse = .cellInfoPrimary
         lastProbeSwitchAt = Date()
         lastCellCommand = .cellInfoPrimary
@@ -315,18 +350,52 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         deviceInfoSends = 0
         framesPerSecond = 0
         frameDates.removeAll()
+        buffer.removeAll(keepingCapacity: true)
         phase = .handshake
         statusText = "通道已建立，正在握手…"
 
-        // 安卓原版顺序：先 0x97 取设备信息（设备名/密码），再 0x96 拉电芯数据。
         send(command: .deviceInfo)
 
-        // 0.7 秒没拿到设备信息也照样开拉，不让数据卡在握手上。
         DispatchQueue.main.asyncAfter(deadline: .now() + Timing.handshakeFallback) { [weak self] in
             guard let self, let peripheral = self.target, peripheral.state == .connected else { return }
             guard self.phase == .handshake || self.phase == .ready else { return }
             self.requestSentAt = nil
             self.sendCellRequest()
+        }
+    }
+
+    private func recoverStream(reason: String) {
+        guard !recovering else { return }
+        guard let peripheral = target, peripheral.state == .connected, let characteristic = writeCharacteristic else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastRecoveryAt) > Timing.recoveryCooldown else { return }
+        lastRecoveryAt = now
+        recovering = true
+        recoveryCount += 1
+        statusText = "数据流停滞（\(reason)），正在重建通道…"
+        requestSentAt = nil
+        awaitingWriteReady = false
+        writeBlocked = false
+        writeBlockedSince = nil
+        consecutiveTimeouts = 0
+        lockedCommand = nil
+        buffer.removeAll(keepingCapacity: true)
+
+        peripheral.setNotifyValue(false, for: characteristic)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.recovering = false
+            guard let p = self.target, p.state == .connected, let c = self.writeCharacteristic else { return }
+            p.setNotifyValue(true, for: c)
+        }
+    }
+
+    private func checkStall() {
+        guard phase == .handshake || phase == .ready else { return }
+        guard let peripheral = target, peripheral.state == .connected else { return }
+        let base = lastCellFrameAt ?? streamStartAt ?? Date()
+        if Date().timeIntervalSince(base) > Timing.stallLimit {
+            recoverStream(reason: "超过 \(Int(Timing.stallLimit)) 秒没有电芯数据")
         }
     }
 
@@ -336,11 +405,15 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         nextSendAt = .distantPast
         awaitingWriteReady = false
         streamStartAt = nil
+        lastCellFrameAt = nil
         firstFrameLatencyMs = nil
         frameDates.removeAll()
         framesPerSecond = 0
         cellFrameCount = 0
         otherFrameCount = 0
+        txCount = 0
+        timeoutCount = 0
+        consecutiveTimeouts = 0
         deviceInfoReceived = false
         deviceInfoSends = 0
         passwordAccepted = nil
@@ -348,6 +421,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         lastFrameTypeText = "--"
         lastFrameHeadText = "--"
         writeBlocked = false
+        writeBlockedSince = nil
         buffer.removeAll(keepingCapacity: true)
         writeCharacteristic = nil
     }
@@ -355,7 +429,6 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     // MARK: - 收包
 
     private func ingest(_ bytes: [UInt8]) {
-        // 一条通知如果正好从帧头开始，说明之前的残包可以丢掉。
         if bytes.count >= 4, bytes[0] == 0x55, bytes[1] == 0xAA, bytes[2] == 0xEB, bytes[3] == 0x90 {
             buffer.removeAll(keepingCapacity: true)
         }
@@ -407,11 +480,13 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         switch type {
         case JKFrameType.cellInfo.rawValue:
             requestSentAt = nil
+            consecutiveTimeouts = 0
             guard let info = JKProtocol.parseCellInfo(frame) else {
                 otherFrameCount += 1
                 return
             }
             cellFrameCount += 1
+            lastCellFrameAt = Date()
             if lockedCommand == nil {
                 lockedCommand = lastCellCommand
                 activeCommand = lastCellCommand.title
@@ -436,6 +511,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
         case JKFrameType.deviceInfo.rawValue:
             requestSentAt = nil
+            consecutiveTimeouts = 0
             otherFrameCount += 1
             guard let parsed = JKProtocol.parseDeviceInfo(frame) else { return }
             deviceInfoReceived = true
@@ -445,8 +521,8 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             verifyPassword(devicePasscode: parsed.passcode)
 
         default:
-            // 设置帧等其它类型：按收到了回包处理，放行下一条请求。
             requestSentAt = nil
+            consecutiveTimeouts = 0
             otherFrameCount += 1
         }
     }
@@ -469,6 +545,11 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         deviceInfoSends = 0
         requestSentAt = nil
         send(command: .deviceInfo)
+    }
+
+    func forceRecover() {
+        lastRecoveryAt = .distantPast
+        recoverStream(reason: "手动重建")
     }
 
     // MARK: - CBCentralManagerDelegate
@@ -620,6 +701,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
         awaitingWriteReady = false
         writeBlocked = false
+        writeBlockedSince = nil
         drivePolling()
     }
 }
