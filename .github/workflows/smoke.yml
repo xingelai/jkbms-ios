@@ -1,0 +1,13 @@
+name: smoke
+
+on:
+  push:
+    paths:
+      - '.github/workflows/smoke.yml'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo alive
