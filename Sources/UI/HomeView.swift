@@ -40,14 +40,7 @@ struct HomeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(ble.phase == .ready ? Theme.success : Theme.track)
-                            .frame(width: 8, height: 8)
-                        Text(ble.phase == .ready ? "\(JKFormat.number(ble.framesPerSecond, digits: 1)) fps" : "离线")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.secondaryLabel)
-                    }
+                    ConnectionBadge()
                 }
             }
         }
