@@ -53,10 +53,20 @@ fun BluetoothScreen(ble: BleManager) {
                 Box(modifier = Modifier.weight(1f)) { MetricCell("无回包", ble.timeoutCount.toString(), if (ble.timeoutCount > 0) Jk.warning else Jk.label) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Box(modifier = Modifier.weight(1f)) { MetricCell("数据命令", "0x92 无响应") }
+                Box(modifier = Modifier.weight(1f)) { MetricCell("数据命令", "0x92 + 0x97") }
                 Box(modifier = Modifier.weight(1f)) { MetricCell("最后帧类型", ble.lastFrameType) }
             }
-            Text("请求帧 " + hexOf(Proto.makeCommand(Cmd.CELL, 0)), fontSize = 9.sp, color = Jk.sub)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.weight(1f)) { MetricCell("特征属性", ble.charProps) }
+                Box(modifier = Modifier.weight(1f)) { MetricCell("订阅", ble.subscribeText) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.weight(1f)) { MetricCell("写入", ble.writeText) }
+                Box(modifier = Modifier.weight(1f)) { MetricCell("回调次数", ble.callbackCount.toString()) }
+            }
+            Text("重建 " + ble.rebuildCount + " 次", fontSize = 10.sp, color = Jk.sub)
+            Text("发送 " + ble.lastTxHex, fontSize = 9.sp, color = Jk.sub)
+            Text("接收 " + ble.lastRxHex, fontSize = 9.sp, color = if (ble.lastRxHex == "--") Jk.sub else Jk.accentAlt)
         }
 
         JkCard("操作") {
@@ -74,7 +84,17 @@ fun BluetoothScreen(ble: BleManager) {
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("断开", fontSize = 13.sp) }
             }
-            Text("仅显示名称含 JK 的设备；连接后自动订阅 FFE1 并按轮询间隔发送 0x92。", fontSize = 10.sp, color = Jk.sub)
+            Button(
+                onClick = { ble.resubscribe() },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Jk.track.copy(alpha = 0.6f), contentColor = Jk.accentAlt),
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("重新订阅（不重连）", fontSize = 13.sp) }
+            Text(
+                "连接后自动开启通知并发送 0x97 + 0x92；若 3.5 秒无回包会自动换写类型/换订阅方式重试，最多 4 次。",
+                fontSize = 10.sp,
+                color = Jk.sub
+            )
         }
 
         JkCard(title = "附近的设备", trailing = ble.devices.size.toString() + " 台") {
@@ -103,22 +123,11 @@ fun BluetoothScreen(ble: BleManager) {
     }
 }
 
-private fun hexOf(bytes: ByteArray): String {
-    val sb = StringBuilder()
-    for (b in bytes) {
-        if (sb.isNotEmpty()) sb.append(' ')
-        val v = b.toInt() and 0xFF
-        if (v < 16) sb.append('0')
-        sb.append(Integer.toHexString(v).uppercase())
-    }
-    return sb.toString()
-}
-
 private fun phaseText(phase: BlePhase): String = when (phase) {
     BlePhase.Idle -> "待机"
     BlePhase.Scanning -> "扫描中"
     BlePhase.Connecting -> "连接中"
-    BlePhase.Ready -> "已连村"
+    BlePhase.Ready -> "已连通"
     BlePhase.Failed -> "失败"
 }
 
