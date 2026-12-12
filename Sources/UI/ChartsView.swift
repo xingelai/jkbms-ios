@@ -90,6 +90,7 @@ struct ChartsView: View {
         case .power: return sample.power
         case .soc: return sample.soc
         case .speed: return sample.speed
+        case .energy: return sample.energy
         }
     }
 

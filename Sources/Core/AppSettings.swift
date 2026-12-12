@@ -53,7 +53,7 @@ enum CommandMode: String, CaseIterable, Identifiable {
 }
 
 enum ChartMetric: String, CaseIterable, Identifiable {
-    case voltage, current, power, soc, speed
+    case voltage, current, power, soc, speed, energy
 
     var id: String { rawValue }
 
@@ -64,6 +64,7 @@ enum ChartMetric: String, CaseIterable, Identifiable {
         case .power: return "功率"
         case .soc: return "电量"
         case .speed: return "速度"
+        case .energy: return "剩余能量"
         }
     }
 
@@ -74,6 +75,7 @@ enum ChartMetric: String, CaseIterable, Identifiable {
         case .power: return "W"
         case .soc: return "%"
         case .speed: return "km/h"
+        case .energy: return "kWh"
         }
     }
 }

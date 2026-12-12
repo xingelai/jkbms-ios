@@ -110,6 +110,22 @@ struct JKCellInfo: Equatable {
 
     var charging: Bool { current > 0.05 }
     var discharging: Bool { current < -0.05 }
+
+    /// 剩余容量按当前总电压实时折算成功瓦时：Ah × V ÷ 1000。
+    var remainingEnergyKwh: Double {
+        Swift.max(capacityRemainingAh, 0) * totalVoltage / 1000.0
+    }
+
+    var fullChargeEnergyKwh: Double {
+        Swift.max(fullChargeCapacityAh, 0) * totalVoltage / 1000.0
+    }
+
+    var chemistryLabel: String {
+        guard maxCellVoltage > 0.5 else { return "--" }
+        if maxCellVoltage < 3.55 { return "铁锂" }
+        if maxCellVoltage > 4.0 { return "高压锂" }
+        return "三元"
+    }
 }
 
 // MARK: - 告警位定义

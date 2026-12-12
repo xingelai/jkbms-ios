@@ -9,6 +9,8 @@ struct TrendSample: Identifiable, Equatable {
     let power: Double
     let soc: Double
     let speed: Double?
+    let delta: Double
+    let energy: Double
 }
 
 final class AppModel: ObservableObject {
@@ -67,7 +69,9 @@ final class AppModel: ObservableObject {
             current: info.current,
             power: info.power,
             soc: Double(info.soc),
-            speed: speed
+            speed: speed,
+            delta: info.deltaCellVoltage,
+            energy: info.remainingEnergyKwh
         )
         samples.append(sample)
         if samples.count > 7200 {
@@ -76,6 +80,7 @@ final class AppModel: ObservableObject {
         if settings.gpsEnabled {
             energy.onBmsSample(currentA: info.current,
                                capacityRemainingAh: info.capacityRemainingAh,
+                               totalVoltage: info.totalVoltage,
                                nowMs: uptimeMs)
         }
     }
