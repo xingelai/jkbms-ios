@@ -23,7 +23,7 @@ enum ThemeMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// 轮询频率。纯储能场景电流变化慢，但用户要"看着实时"，所以给出三档。
+/// 请求节奏。单条在途 + 回包驱动，所以这里的间隔就是“最快多久发下一条”。
 enum PollRate: String, CaseIterable, Identifiable {
     case turbo, fast, standard
 
@@ -39,17 +39,17 @@ enum PollRate: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .turbo: return "约 10 次/秒"
-        case .fast: return "约 4 次/秒"
-        case .standard: return "约 2 次/秒"
+        case .turbo: return "约 5 次/秒"
+        case .fast: return "约 2 次/秒（安卓原版节奏）"
+        case .standard: return "约 1 次/秒"
         }
     }
 
     var seconds: Double {
         switch self {
-        case .turbo: return 0.1
-        case .fast: return 0.25
-        case .standard: return 0.5
+        case .turbo: return 0.2
+        case .fast: return 0.5
+        case .standard: return 1.0
         }
     }
 }
@@ -100,7 +100,6 @@ enum ChartMetric: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 压差要以毫伏展示，绘制前需要放大。
     var scale: Double {
         self == .delta ? 1000 : 1
     }
@@ -164,8 +163,6 @@ final class AppSettings: ObservableObject {
         lastDeviceID = store.string(forKey: Key.deviceID) ?? ""
         lastDeviceName = store.string(forKey: Key.deviceName) ?? ""
     }
-
-    // MARK: - 累计充放电量（kWh）
 
     var savedEnergyTotals: (charged: Double, discharged: Double) {
         (

@@ -7,7 +7,7 @@ enum BLEPhase: Equatable {
     case unavailable
     case scanning
     case connecting
-    case waitingPassword
+    case handshake
     case ready
     case failed
 }
@@ -23,17 +23,34 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     static let serviceUUID = CBUUID(string: "0000FFE0-0000-1000-8000-00805F9B34FB")
     static let characteristicUUID = CBUUID(string: "0000FFE1-0000-1000-8000-00805F9B34FB")
 
+    /// 节奏常量：和安卓原版一致——一条请求在途，回包或超时后才发下一条。
+    private enum Timing {
+        static let requestTimeout: TimeInterval = 1.6
+        static let minGap: TimeInterval = 0.05
+        static let handshakeFallback: TimeInterval = 0.7
+        static let probeSwitch: TimeInterval = 4.0
+        static let reconnectDelay: TimeInterval = 1.5
+        static let scanLimit: TimeInterval = 20.0
+        static let connectLimit: TimeInterval = 15.0
+    }
+
     @Published private(set) var devices: [JKDevice] = []
     @Published private(set) var phase: BLEPhase = .idle
     @Published private(set) var statusText: String = "未连接"
     @Published private(set) var connectedDeviceName: String = ""
-    @Published private(set) var frameCount: Int = 0
+    @Published private(set) var cellFrameCount: Int = 0
+    @Published private(set) var otherFrameCount: Int = 0
     @Published private(set) var lastFrameAt: Date?
     @Published private(set) var framesPerSecond: Double = 0
     @Published private(set) var firstFrameLatencyMs: Int?
     @Published private(set) var passwordAccepted: Bool?
     @Published private(set) var activeCommand: String = "--"
+    @Published private(set) var lastFrameTypeText: String = "--"
+    @Published private(set) var lastFrameHeadText: String = "--"
+    @Published private(set) var writeBlocked = false
     @Published var isScanning = false
+
+    var frameCount: Int { cellFrameCount }
 
     var onSample: ((JKCellInfo) -> Void)?
 
@@ -46,20 +63,22 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var buffer: [UInt8] = []
     private var counter: UInt8 = 0
 
-    /// 单一定时器：扫描时刷新设备列表，连接时拉数据。用 DispatchSource 而不是 Timer，
-    /// 这样手指按住列表滚动时不会被 RunLoop 的 tracking 模式暂停。
+    /// 40 ms 心跳：驱动设备列表刷新、发送节流、帧率统计。
     private var heartbeat: DispatchSourceTimer?
     private var heartbeatTick = 0
 
-    private var lastSendAt = Date.distantPast
+    private var requestSentAt: Date?
+    private var nextSendAt = Date.distantPast
+    private var awaitingWriteReady = false
+    private var commandInUse: JKCommand = .cellInfoPrimary
     private var lastCellCommand: JKCommand = .cellInfoPrimary
-    private var pendingAck = false
-    private var probeHigh = true
     private var lockedCommand: JKCommand?
     private var streamStartAt: Date?
-    private var frameTimestamps: [Date] = []
+    private var lastProbeSwitchAt = Date.distantPast
+    private var frameDates: [Date] = []
+
     private var deviceInfoReceived = false
-    private var deviceInfoAttempts = 0
+    private var deviceInfoSends = 0
 
     private var reconnectAttempts = 0
     private var manualDisconnect = false
@@ -71,7 +90,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         central = CBCentralManager(delegate: self, queue: nil)
     }
 
-    // MARK: - 扫描
+    // MARK: - 扫描与连接
 
     func startScan() {
         guard central.state == .poweredOn else {
@@ -87,7 +106,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         statusText = "正在扫描附近的蓝牙设备…"
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         startHeartbeat()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Timing.scanLimit) { [weak self] in
             self?.stopScan()
         }
     }
@@ -106,20 +125,19 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
     }
 
-    // MARK: - 连接
-
     func connect(_ device: JKDevice) {
         guard let peripheral = peripheralMap[device.id] else { return }
         central.stopScan()
         isScanning = false
         manualDisconnect = false
+        reconnectAttempts = 0
         target = peripheral
         peripheral.delegate = self
         phase = .connecting
         statusText = "正在连接 \(device.name)…"
         central.connect(peripheral, options: nil)
         startHeartbeat()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Timing.connectLimit) { [weak self] in
             guard let self, self.phase == .connecting, self.target === peripheral else { return }
             self.central.cancelPeripheralConnection(peripheral)
             self.phase = .failed
@@ -134,6 +152,8 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             central.cancelPeripheralConnection(peripheral)
         }
         stopHeartbeat()
+        phase = .idle
+        statusText = "已断开"
     }
 
     func forgetDevice() {
@@ -158,7 +178,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         statusText = "正在重连 \(peripheral.name ?? settings.lastDeviceName)…"
         central.connect(peripheral, options: nil)
         startHeartbeat()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Timing.connectLimit) { [weak self] in
             guard let self, self.phase == .connecting, self.target === peripheral else { return }
             self.phase = .failed
             self.statusText = "重连超时，请手动扫描"
@@ -192,7 +212,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if heartbeatTick % 25 == 0 {
             refreshRate()
         }
-        pollTick()
+        drivePolling()
     }
 
     private func flushDevices() {
@@ -211,95 +231,123 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     private func refreshRate() {
         let now = Date()
-        frameTimestamps.removeAll { now.timeIntervalSince($0) > 2.0 }
-        framesPerSecond = Double(frameTimestamps.count) / 2.0
+        frameDates.removeAll { now.timeIntervalSince($0) > 2.0 }
+        framesPerSecond = Double(frameDates.count) / 2.0
     }
 
-    // MARK: - 数据请求
+    // MARK: - 轮询
 
-    private func pollTick() {
+    private func drivePolling() {
         guard target != nil, writeCharacteristic != nil else { return }
-        guard phase != .failed, phase != .waitingPassword else { return }
+        guard phase == .handshake || phase == .ready else { return }
 
         let now = Date()
-        let interval = lockedCommand == nil ? 0.22 : settings.pollRate.seconds
-        let sinceSend = now.timeIntervalSince(lastSendAt)
-        guard sinceSend >= interval else { return }
-        // 上一次请求还没回包时，最多再等一个周期就补发，既不像原来那样丢包后干等，也不会把板子问崩。
-        if pendingAck, sinceSend < interval * 1.8 { return }
+        if let sentAt = requestSentAt, now.timeIntervalSince(sentAt) > Timing.requestTimeout {
+            requestSentAt = nil
+            noteProbeFailure(at: now)
+        }
 
+        // 关键：同一时刻只允许一条请求在途。叠发请求是固件主动断链的常见原因。
+        if requestSentAt != nil { return }
+        guard now >= nextSendAt else { return }
+        sendCellRequest()
+    }
+
+    private func noteProbeFailure(at now: Date) {
+        guard settings.commandMode == .automatic, lockedCommand == nil else { return }
+        guard now.timeIntervalSince(lastProbeSwitchAt) >= Timing.probeSwitch else { return }
+        lastProbeSwitchAt = now
+        commandInUse = commandInUse == .cellInfoPrimary ? .cellInfoFallback : .cellInfoPrimary
+        statusText = "0x96 无回包，改用 0x92 再试…"
+    }
+
+    private func sendCellRequest() {
         let command: JKCommand
         if let locked = lockedCommand {
             command = locked
         } else {
             switch settings.commandMode {
-            case .force096:
-                command = .cellInfoPrimary
-            case .force092:
-                command = .cellInfoFallback
-            case .automatic:
-                // 先在 0x96 / 0x92 之间快速探测，谁先回数据就锁谁。
-                command = probeHigh ? .cellInfoPrimary : .cellInfoFallback
-                probeHigh.toggle()
+            case .force096: command = .cellInfoPrimary
+            case .force092: command = .cellInfoFallback
+            case .automatic: command = commandInUse
             }
         }
+        lastCellCommand = command
         send(command: command)
     }
 
-    private func send(command: JKCommand) {
-        guard let peripheral = target, let characteristic = writeCharacteristic else { return }
+    @discardableResult
+    private func send(command: JKCommand) -> Bool {
+        guard let peripheral = target, let characteristic = writeCharacteristic else { return false }
+        let withoutResponse = characteristic.properties.contains(.writeWithoutResponse)
+        // 无响应写的缓冲满了还硬写，iOS 会直接把链路断掉，这里必须等回调。
+        if withoutResponse, !peripheral.canSendWriteWithoutResponse {
+            awaitingWriteReady = true
+            writeBlocked = true
+            return false
+        }
         counter = counter &+ 1
         let payload = JKProtocol.makeCommand(command, counter: counter)
-        let type: CBCharacteristicWriteType = characteristic.properties.contains(.writeWithoutResponse)
-            ? .withoutResponse
-            : .withResponse
-        peripheral.writeValue(payload, for: characteristic, type: type)
-        lastSendAt = Date()
-        pendingAck = true
-        if command != .deviceInfo {
-            lastCellCommand = command
+        peripheral.writeValue(payload, for: characteristic, type: withoutResponse ? .withoutResponse : .withResponse)
+        requestSentAt = Date()
+        let gap = max(Timing.minGap, settings.pollRate.seconds)
+        nextSendAt = Date().addingTimeInterval(gap)
+        writeBlocked = false
+        if command == .deviceInfo {
+            deviceInfoSends += 1
+        } else {
             activeCommand = command.title
         }
-    }
-
-    private func requestDeviceInfo() {
-        guard target != nil, writeCharacteristic != nil else { return }
-        guard !deviceInfoReceived, deviceInfoAttempts < 3 else { return }
-        deviceInfoAttempts += 1
-        send(command: .deviceInfo)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            guard let self, !self.deviceInfoReceived else { return }
-            self.requestDeviceInfo()
-        }
+        return true
     }
 
     private func beginStream() {
         streamStartAt = Date()
         firstFrameLatencyMs = nil
         lockedCommand = nil
-        pendingAck = false
-        lastSendAt = .distantPast
-        probeHigh = true
-        frameTimestamps.removeAll()
-        startHeartbeat()
-        // 先把电芯数据请求打出去，设备信息帧随后补，别让用户等密码那条链路。
-        pollTick()
-        requestDeviceInfo()
+        requestSentAt = nil
+        nextSendAt = .distantPast
+        awaitingWriteReady = false
+        commandInUse = .cellInfoPrimary
+        lastProbeSwitchAt = Date()
+        lastCellCommand = .cellInfoPrimary
+        deviceInfoReceived = false
+        deviceInfoSends = 0
+        framesPerSecond = 0
+        frameDates.removeAll()
+        phase = .handshake
+        statusText = "通道已建立，正在握手…"
+
+        // 安卓原版顺序：先 0x97 取设备信息（设备名/密码），再 0x96 拉电芯数据。
+        send(command: .deviceInfo)
+
+        // 0.7 秒没拿到设备信息也照样开拉，不让数据卡在握手上。
+        DispatchQueue.main.asyncAfter(deadline: .now() + Timing.handshakeFallback) { [weak self] in
+            guard let self, let peripheral = self.target, peripheral.state == .connected else { return }
+            guard self.phase == .handshake || self.phase == .ready else { return }
+            self.requestSentAt = nil
+            self.sendCellRequest()
+        }
     }
 
     private func resetStream() {
         lockedCommand = nil
-        pendingAck = false
-        lastSendAt = .distantPast
+        requestSentAt = nil
+        nextSendAt = .distantPast
+        awaitingWriteReady = false
         streamStartAt = nil
         firstFrameLatencyMs = nil
-        frameTimestamps.removeAll()
+        frameDates.removeAll()
         framesPerSecond = 0
-        frameCount = 0
+        cellFrameCount = 0
+        otherFrameCount = 0
         deviceInfoReceived = false
-        deviceInfoAttempts = 0
+        deviceInfoSends = 0
         passwordAccepted = nil
         activeCommand = "--"
+        lastFrameTypeText = "--"
+        lastFrameHeadText = "--"
+        writeBlocked = false
         buffer.removeAll(keepingCapacity: true)
         writeCharacteristic = nil
     }
@@ -307,24 +355,24 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     // MARK: - 收包
 
     private func ingest(_ bytes: [UInt8]) {
-        buffer.append(contentsOf: bytes)
-        if buffer.count > 4096 {
+        // 一条通知如果正好从帧头开始，说明之前的残包可以丢掉。
+        if bytes.count >= 4, bytes[0] == 0x55, bytes[1] == 0xAA, bytes[2] == 0xEB, bytes[3] == 0x90 {
             buffer.removeAll(keepingCapacity: true)
         }
-        var guardCounter = 0
-        while guardCounter < 12 {
-            guardCounter += 1
-            guard let offset = headerOffset() else {
-                if buffer.count > JKProtocol.frameLength {
-                    buffer.removeAll(keepingCapacity: true)
-                }
-                return
-            }
+        buffer.append(contentsOf: bytes)
+        if buffer.count > JKProtocol.frameLength * 6 {
+            buffer.removeAll(keepingCapacity: true)
+        }
+
+        var guardCount = 0
+        while guardCount < 8, buffer.count >= JKProtocol.frameLength {
+            guardCount += 1
+            guard let offset = headerOffset() else { return }
             if offset > 0 {
                 buffer.removeFirst(offset)
             }
             guard buffer.count >= JKProtocol.frameLength else { return }
-            let frame = Array(buffer[0..<JKProtocol.frameLength])
+            let frame = Array(buffer.prefix(JKProtocol.frameLength))
             if frame[JKProtocol.frameLength - 1] == JKProtocol.checksum(frame, length: JKProtocol.frameLength - 1) {
                 buffer.removeFirst(JKProtocol.frameLength)
                 handle(frame: frame)
@@ -352,28 +400,24 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     private func handle(frame: [UInt8]) {
         lastFrameAt = Date()
-        frameCount += 1
-
         let type = frame[4]
-        if type == JKFrameType.deviceInfo.rawValue {
-            guard let parsed = JKProtocol.parseDeviceInfo(frame) else { return }
-            deviceInfoReceived = true
-            connectedDeviceName = parsed.name.isEmpty ? "未知设备" : parsed.name
-            verifyPassword(devicePasscode: parsed.passcode)
-            return
-        }
+        lastFrameTypeText = String(format: "0x%02X", type)
+        lastFrameHeadText = frame.prefix(6).map { String(format: "%02X", $0) }.joined(separator: " ")
 
-        if type == JKFrameType.cellInfo.rawValue {
-            guard let info = JKProtocol.parseCellInfo(frame) else { return }
-
-            pendingAck = false
+        switch type {
+        case JKFrameType.cellInfo.rawValue:
+            requestSentAt = nil
+            guard let info = JKProtocol.parseCellInfo(frame) else {
+                otherFrameCount += 1
+                return
+            }
+            cellFrameCount += 1
             if lockedCommand == nil {
-                // 锁定真正回包的那条命令，后续只发这一条。
-                lockedCommand = settings.commandMode == .automatic ? lastCellCommand : lockedCommandFromMode()
-                activeCommand = (lockedCommand ?? lastCellCommand).title
+                lockedCommand = lastCellCommand
+                activeCommand = lastCellCommand.title
             }
             if firstFrameLatencyMs == nil, let start = streamStartAt {
-                firstFrameLatencyMs = Int(Date().timeIntervalSince(start) * 1000)
+                firstFrameLatencyMs = Int(max(0, Date().timeIntervalSince(start) * 1000))
             }
             if phase != .ready {
                 phase = .ready
@@ -383,25 +427,30 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                     statusText = "已连通 · 数据正常"
                 }
             }
-            frameTimestamps.append(Date())
-            if frameTimestamps.count > 240 {
-                frameTimestamps.removeFirst(frameTimestamps.count - 240)
+            frameDates.append(Date())
+            if frameDates.count > 300 {
+                frameDates.removeFirst(frameDates.count - 300)
             }
             onSample?(info)
             reconnectAttempts = 0
-            return
+
+        case JKFrameType.deviceInfo.rawValue:
+            requestSentAt = nil
+            otherFrameCount += 1
+            guard let parsed = JKProtocol.parseDeviceInfo(frame) else { return }
+            deviceInfoReceived = true
+            if !parsed.name.isEmpty {
+                connectedDeviceName = parsed.name
+            }
+            verifyPassword(devicePasscode: parsed.passcode)
+
+        default:
+            // 设置帧等其它类型：按收到了回包处理，放行下一条请求。
+            requestSentAt = nil
+            otherFrameCount += 1
         }
     }
 
-    private func lockedCommandFromMode() -> JKCommand {
-        switch settings.commandMode {
-        case .force096: return .cellInfoPrimary
-        case .force092: return .cellInfoFallback
-        case .automatic: return lastCellCommand
-        }
-    }
-
-    /// 密码只用于提示与后续写入校验，不再阻断只读数据流。
     private func verifyPassword(devicePasscode: String) {
         let typed = settings.password.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         if typed.isEmpty {
@@ -416,10 +465,10 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func retryAuthentication() {
-        guard let peripheral = target, peripheral.state == .connected else { return }
-        deviceInfoAttempts = 0
-        deviceInfoReceived = false
-        requestDeviceInfo()
+        guard let peripheral = target, peripheral.state == .connected, writeCharacteristic != nil else { return }
+        deviceInfoSends = 0
+        requestSentAt = nil
+        send(command: .deviceInfo)
     }
 
     // MARK: - CBCentralManagerDelegate
@@ -462,12 +511,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
 
         peripheralMap[peripheral.identifier] = peripheral
-        // 广播回调一秒几十次，这里只进缓冲，由心跳统一刷新列表，避免主线程被打爆。
-        pendingDevices[peripheral.identifier] = JKDevice(
-            id: peripheral.identifier,
-            name: name,
-            rssi: RSSI.intValue
-        )
+        pendingDevices[peripheral.identifier] = JKDevice(id: peripheral.identifier, name: name, rssi: RSSI.intValue)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -481,31 +525,31 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         peripheral.discoverServices([BLEManager.serviceUUID])
     }
 
-    func centralManager(_ central: CBCentralManager,
-                        didFailToConnect peripheral: CBPeripheral,
-                        error: Error?) {
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         phase = .failed
         statusText = "连接失败：\(error?.localizedDescription ?? "未知错误")"
         stopHeartbeat()
     }
 
-    func centralManager(_ central: CBCentralManager,
-                        didDisconnectPeripheral peripheral: CBPeripheral,
-                        error: Error?) {
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         resetStream()
         phase = .idle
-        statusText = "连接已断开"
+        if let error {
+            statusText = "连接已断开：\(error.localizedDescription)"
+        } else {
+            statusText = "连接已断开"
+        }
         if manualDisconnect {
             stopHeartbeat()
             return
         }
-        guard settings.autoReconnect, reconnectAttempts < 3 else {
+        guard settings.autoReconnect, reconnectAttempts < 5 else {
             stopHeartbeat()
             return
         }
         reconnectAttempts += 1
         statusText = "连接断开，第 \(reconnectAttempts) 次重连…"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Timing.reconnectDelay) { [weak self] in
             self?.reconnectSavedDevice()
         }
     }
@@ -523,7 +567,6 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             peripheral.discoverCharacteristics(nil, for: service)
             return
         }
-        // 有些固件不在广播里带 FFE0，过滤式发现会返回空，这里退回全量发现一次。
         if !retriedServiceDiscovery {
             retriedServiceDiscovery = true
             peripheral.discoverServices(nil)
@@ -537,9 +580,7 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
     }
 
-    func peripheral(_ peripheral: CBPeripheral,
-                    didDiscoverCharacteristicsFor service: CBService,
-                    error: Error?) {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard error == nil, let characteristics = service.characteristics else {
             phase = .failed
             statusText = "特征发现失败"
@@ -554,30 +595,31 @@ final class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
         writeCharacteristic = characteristic
         statusText = "正在订阅数据通道…"
-        if characteristic.properties.contains(.notify) {
+        if characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate) {
             peripheral.setNotifyValue(true, for: characteristic)
         } else {
             beginStream()
         }
     }
 
-    func peripheral(_ peripheral: CBPeripheral,
-                    didUpdateNotificationStateFor characteristic: CBCharacteristic,
-                    error: Error?) {
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         if let error {
             phase = .failed
             statusText = "订阅通知失败：\(error.localizedDescription)"
             return
         }
         guard characteristic.isNotifying else { return }
-        statusText = "通道已建立，正在请求数据…"
         beginStream()
     }
 
-    func peripheral(_ peripheral: CBPeripheral,
-                    didUpdateValueFor characteristic: CBCharacteristic,
-                    error: Error?) {
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard error == nil, let data = characteristic.value else { return }
         ingest([UInt8](data))
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        awaitingWriteReady = false
+        writeBlocked = false
+        drivePolling()
     }
 }
