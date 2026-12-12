@@ -177,7 +177,7 @@ struct HomeView: View {
                 unit: "mV",
                 fraction: deltaFraction,
                 color: Theme.deltaColor(info?.deltaCellVoltage ?? 0),
-                caption: deltaCaption,
+                caption: deltaSummary,
                 size: 104
             )
             DialCard(
