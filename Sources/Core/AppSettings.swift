@@ -23,7 +23,6 @@ enum ThemeMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// 请求节奏。单条在途 + 回包驱动，所以这里的间隔就是“最快多久发下一条”。
 enum PollRate: String, CaseIterable, Identifiable {
     case turbo, fast, standard
 
@@ -117,6 +116,7 @@ final class AppSettings: ObservableObject {
         static let deviceName = "jk.deviceName"
         static let totalCharged = "jk2.totalCharged"
         static let totalDischarged = "jk2.totalDischarged"
+        static let migratedV2 = "jk.migrated.v2"
     }
 
     private let store = UserDefaults.standard
@@ -154,14 +154,27 @@ final class AppSettings: ObservableObject {
     }
 
     init() {
-        themeMode = ThemeMode(rawValue: store.string(forKey: Key.theme) ?? "") ?? .system
-        pollRate = PollRate(rawValue: store.string(forKey: Key.poll) ?? "") ?? .fast
-        commandMode = CommandMode(rawValue: store.string(forKey: Key.command) ?? "") ?? .automatic
-        jkOnly = store.object(forKey: Key.jkOnly) as? Bool ?? true
-        autoReconnect = store.object(forKey: Key.autoReconnect) as? Bool ?? true
-        password = store.string(forKey: Key.password) ?? ""
-        lastDeviceID = store.string(forKey: Key.deviceID) ?? ""
-        lastDeviceName = store.string(forKey: Key.deviceName) ?? ""
+        let defaults = UserDefaults.standard
+        themeMode = ThemeMode(rawValue: defaults.string(forKey: Key.theme) ?? "") ?? .system
+        pollRate = PollRate(rawValue: defaults.string(forKey: Key.poll) ?? "") ?? .fast
+
+        // 1.2.1 实测：这块固件只认 0x92 + 无响应写入。
+        // 老版本存的是“自动”（会先用 0x96 试 4.5 秒），这里一次性迁移成 0x92，首帧不再等 5 秒。
+        var command = CommandMode(rawValue: defaults.string(forKey: Key.command) ?? "") ?? .force092
+        if !defaults.bool(forKey: Key.migratedV2) {
+            if command == .automatic {
+                command = .force092
+                defaults.set(command.rawValue, forKey: Key.command)
+            }
+            defaults.set(true, forKey: Key.migratedV2)
+        }
+        commandMode = command
+
+        jkOnly = defaults.object(forKey: Key.jkOnly) as? Bool ?? true
+        autoReconnect = defaults.object(forKey: Key.autoReconnect) as? Bool ?? true
+        password = defaults.string(forKey: Key.password) ?? ""
+        lastDeviceID = defaults.string(forKey: Key.deviceID) ?? ""
+        lastDeviceName = defaults.string(forKey: Key.deviceName) ?? ""
     }
 
     var savedEnergyTotals: (charged: Double, discharged: Double) {
