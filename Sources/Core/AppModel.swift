@@ -8,8 +8,10 @@ struct TrendSample: Identifiable, Equatable {
     let current: Double
     let power: Double
     let soc: Double
-    let speed: Double?
+    let capacity: Double
     let delta: Double
+    let mosTemp: Double
+    let cellTemp: Double
     let energy: Double
 }
 
@@ -18,12 +20,13 @@ final class AppModel: ObservableObject {
     let settings: AppSettings
     let ble: BLEManager
     let energy: EnergyTracker
-    let location: LocationProvider
 
     @Published private(set) var latest: JKCellInfo?
     @Published private(set) var samples: [TrendSample] = []
 
-    private var lastSpeedKmh: Double = 0
+    private let maxSamples = 7200
+    private var lastPublishAt = Date.distantPast
+    private var lastTrendAt = Date.distantPast
 
     private var uptimeMs: Double { ProcessInfo.processInfo.systemUptime * 1000.0 }
 
@@ -32,27 +35,8 @@ final class AppModel: ObservableObject {
         self.settings = settings
         self.ble = BLEManager(settings: settings)
         self.energy = EnergyTracker(settings: settings)
-        self.location = LocationProvider()
         self.ble.onSample = { [weak self] info in
             self?.handleSample(info)
-        }
-        self.location.onSpeed = { [weak self] kmh in
-            self?.handleSpeed(kmh)
-        }
-        if settings.gpsEnabled {
-            energy.setCollecting(true)
-        }
-    }
-
-    func setGPSEnabled(_ enabled: Bool) {
-        settings.gpsEnabled = enabled
-        if enabled {
-            energy.setCollecting(true)
-            location.start()
-        } else {
-            location.stop()
-            energy.setCollecting(false)
-            energy.invalidateContinuity()
         }
     }
 
@@ -61,33 +45,35 @@ final class AppModel: ObservableObject {
     }
 
     private func handleSample(_ info: JKCellInfo) {
-        latest = info
-        let speed = settings.gpsEnabled ? lastSpeedKmh : nil
-        let sample = TrendSample(
-            date: info.timestamp,
-            voltage: info.totalVoltage,
-            current: info.current,
-            power: info.power,
-            soc: Double(info.soc),
-            speed: speed,
-            delta: info.deltaCellVoltage,
-            energy: info.remainingEnergyKwh
-        )
-        samples.append(sample)
-        if samples.count > 7200 {
-            samples.removeFirst(samples.count - 7200)
-        }
-        if settings.gpsEnabled {
-            energy.onBmsSample(currentA: info.current,
-                               capacityRemainingAh: info.capacityRemainingAh,
-                               totalVoltage: info.totalVoltage,
-                               nowMs: uptimeMs)
-        }
-    }
+        let now = Date()
 
-    private func handleSpeed(_ kmh: Double) {
-        lastSpeedKmh = kmh
-        guard settings.gpsEnabled else { return }
-        energy.onSpeedSample(speedKmh: kmh, nowMs: uptimeMs)
+        // 首帧立刻上屏，之后最多 13 Hz 刷新，避免 10 fps 轮询把整页视图反复重算。
+        if latest == nil || now.timeIntervalSince(lastPublishAt) >= 0.075 {
+            lastPublishAt = now
+            latest = info
+        }
+
+        energy.onBmsSample(info, nowMs: uptimeMs)
+
+        // 曲线按 1 Hz 记点就够了，7200 点仍然覆盖两小时。
+        if now.timeIntervalSince(lastTrendAt) >= 0.9 {
+            lastTrendAt = now
+            let sample = TrendSample(
+                date: info.timestamp,
+                voltage: info.totalVoltage,
+                current: info.current,
+                power: info.power,
+                soc: Double(info.soc),
+                capacity: info.capacityRemainingAh,
+                delta: info.deltaCellVoltage,
+                mosTemp: info.mosTemperature,
+                cellTemp: info.averageTemperature ?? 0,
+                energy: info.remainingEnergyKwh
+            )
+            samples.append(sample)
+            if samples.count > maxSamples + 200 {
+                samples.removeFirst(samples.count - maxSamples)
+            }
+        }
     }
 }

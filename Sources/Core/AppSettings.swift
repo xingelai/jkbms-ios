@@ -23,17 +23,33 @@ enum ThemeMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum GaugeSource: String, CaseIterable, Identifiable {
-    case current, power, soc, voltage
+/// 轮询频率。纯储能场景电流变化慢，但用户要"看着实时"，所以给出三档。
+enum PollRate: String, CaseIterable, Identifiable {
+    case turbo, fast, standard
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .current: return "电流"
-        case .power: return "功率"
-        case .soc: return "电量"
-        case .voltage: return "电压"
+        case .turbo: return "极速"
+        case .fast: return "流畅"
+        case .standard: return "省电"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .turbo: return "约 10 次/秒"
+        case .fast: return "约 4 次/秒"
+        case .standard: return "约 2 次/秒"
+        }
+    }
+
+    var seconds: Double {
+        switch self {
+        case .turbo: return 0.1
+        case .fast: return 0.25
+        case .standard: return 0.5
         }
     }
 }
@@ -53,17 +69,20 @@ enum CommandMode: String, CaseIterable, Identifiable {
 }
 
 enum ChartMetric: String, CaseIterable, Identifiable {
-    case voltage, current, power, soc, speed, energy
+    case voltage, current, power, soc, capacity, delta, mosTemp, cellTemp, energy
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .voltage: return "电压"
+        case .voltage: return "总电压"
         case .current: return "电流"
         case .power: return "功率"
         case .soc: return "电量"
-        case .speed: return "速度"
+        case .capacity: return "剩余容量"
+        case .delta: return "压差"
+        case .mosTemp: return "MOS 温度"
+        case .cellTemp: return "电池温度"
         case .energy: return "剩余能量"
         }
     }
@@ -74,29 +93,31 @@ enum ChartMetric: String, CaseIterable, Identifiable {
         case .current: return "A"
         case .power: return "W"
         case .soc: return "%"
-        case .speed: return "km/h"
+        case .capacity: return "Ah"
+        case .delta: return "mV"
+        case .mosTemp, .cellTemp: return "℃"
         case .energy: return "kWh"
         }
+    }
+
+    /// 压差要以毫伏展示，绘制前需要放大。
+    var scale: Double {
+        self == .delta ? 1000 : 1
     }
 }
 
 final class AppSettings: ObservableObject {
     private enum Key {
         static let theme = "jk.theme"
-        static let gauge = "jk.gauge"
+        static let poll = "jk.poll"
         static let command = "jk.command"
         static let jkOnly = "jk.jkOnly"
         static let autoReconnect = "jk.autoReconnect"
-        static let gpsEnabled = "jk.gpsEnabled"
         static let password = "jk.password"
         static let deviceID = "jk.deviceID"
         static let deviceName = "jk.deviceName"
-        static let totalDischarged = "jk.totalDischarged"
-        static let totalRecovered = "jk.totalRecovered"
-        static let totalDistance = "jk.totalDistance"
-        static let tripDischarged = "jk.tripDischarged"
-        static let tripRecovered = "jk.tripRecovered"
-        static let tripDistance = "jk.tripDistance"
+        static let totalCharged = "jk2.totalCharged"
+        static let totalDischarged = "jk2.totalDischarged"
     }
 
     private let store = UserDefaults.standard
@@ -105,8 +126,8 @@ final class AppSettings: ObservableObject {
         didSet { store.set(themeMode.rawValue, forKey: Key.theme) }
     }
 
-    @Published var gaugeSource: GaugeSource {
-        didSet { store.set(gaugeSource.rawValue, forKey: Key.gauge) }
+    @Published var pollRate: PollRate {
+        didSet { store.set(pollRate.rawValue, forKey: Key.poll) }
     }
 
     @Published var commandMode: CommandMode {
@@ -119,10 +140,6 @@ final class AppSettings: ObservableObject {
 
     @Published var autoReconnect: Bool {
         didSet { store.set(autoReconnect, forKey: Key.autoReconnect) }
-    }
-
-    @Published var gpsEnabled: Bool {
-        didSet { store.set(gpsEnabled, forKey: Key.gpsEnabled) }
     }
 
     @Published var password: String {
@@ -139,45 +156,30 @@ final class AppSettings: ObservableObject {
 
     init() {
         themeMode = ThemeMode(rawValue: store.string(forKey: Key.theme) ?? "") ?? .system
-        gaugeSource = GaugeSource(rawValue: store.string(forKey: Key.gauge) ?? "") ?? .current
+        pollRate = PollRate(rawValue: store.string(forKey: Key.poll) ?? "") ?? .fast
         commandMode = CommandMode(rawValue: store.string(forKey: Key.command) ?? "") ?? .automatic
         jkOnly = store.object(forKey: Key.jkOnly) as? Bool ?? true
         autoReconnect = store.object(forKey: Key.autoReconnect) as? Bool ?? true
-        gpsEnabled = store.object(forKey: Key.gpsEnabled) as? Bool ?? false
         password = store.string(forKey: Key.password) ?? ""
         lastDeviceID = store.string(forKey: Key.deviceID) ?? ""
         lastDeviceName = store.string(forKey: Key.deviceName) ?? ""
     }
 
-    var savedTotals: (discharged: Double, recovered: Double, distance: Double) {
+    // MARK: - 累计充放电量（kWh）
+
+    var savedEnergyTotals: (charged: Double, discharged: Double) {
         (
-            store.double(forKey: Key.totalDischarged),
-            store.double(forKey: Key.totalRecovered),
-            store.double(forKey: Key.totalDistance)
+            store.double(forKey: Key.totalCharged),
+            store.double(forKey: Key.totalDischarged)
         )
     }
 
-    func saveTotals(discharged: Double, recovered: Double, distance: Double) {
+    func saveEnergyTotals(charged: Double, discharged: Double) {
+        store.set(charged, forKey: Key.totalCharged)
         store.set(discharged, forKey: Key.totalDischarged)
-        store.set(recovered, forKey: Key.totalRecovered)
-        store.set(distance, forKey: Key.totalDistance)
     }
 
-    func saveTrip(discharged: Double, recovered: Double, distance: Double) {
-        store.set(discharged, forKey: Key.tripDischarged)
-        store.set(recovered, forKey: Key.tripRecovered)
-        store.set(distance, forKey: Key.tripDistance)
-    }
-
-    var savedTrip: (discharged: Double, recovered: Double, distance: Double) {
-        (
-            store.double(forKey: Key.tripDischarged),
-            store.double(forKey: Key.tripRecovered),
-            store.double(forKey: Key.tripDistance)
-        )
-    }
-
-    func clearTotals() {
-        saveTotals(discharged: 0, recovered: 0, distance: 0)
+    func clearEnergyTotals() {
+        saveEnergyTotals(charged: 0, discharged: 0)
     }
 }

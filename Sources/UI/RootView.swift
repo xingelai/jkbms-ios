@@ -35,7 +35,6 @@ struct JKBMSApp: App {
                 .environmentObject(model.settings)
                 .environmentObject(model.ble)
                 .environmentObject(model.energy)
-                .environmentObject(model.location)
                 .preferredColorScheme(model.settings.themeMode.colorScheme)
         }
     }
