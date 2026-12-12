@@ -74,114 +74,166 @@ struct CardBox<Content: View>: View {
     }
 }
 
-/// 大号数字 + 小号单位，用来放首屏主指标。
-struct HeroNumber: View {
-    let value: String
-    let unit: String
-    var color: Color = Theme.label
-    var size: CGFloat = 36
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(value)
-                .font(.system(size: size, weight: .bold, design: .rounded))
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-            Text(unit)
-                .font(.footnote)
-                .foregroundStyle(Theme.secondaryLabel)
-        }
-    }
-}
-
-struct StatTile: View {
-    let title: String
-    let value: String
+/// 速度表盘：底弧 + 进度弧 + 刻度 + 指针，中间下方只留数值。
+/// 240° 开口朝下，240° 位置对应 0，480° 位置对应满量程。
+struct DialGauge: View {
+    let fraction: Double
+    let valueText: String
     var unit: String = ""
-    var valueColor: Color = Theme.label
+    var color: Color = Theme.accent
+    var size: CGFloat = 140
+    var showsTicks: Bool = true
+
+    private var startClock: Double { 240 }
+    private var sweep: Double { 240 }
+
+    private var clamped: Double {
+        guard fraction.isFinite else { return 0 }
+        return min(max(fraction, 0), 1)
+    }
+
+    private var lineWidth: CGFloat { max(5, size * 0.065) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
-                .lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .foregroundStyle(valueColor)
+        ZStack {
+            Circle()
+                .trim(from: 0, to: sweep / 360)
+                .stroke(Theme.track, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(startClock - 90))
+                .padding(lineWidth / 2)
+
+            Circle()
+                .trim(from: 0, to: sweep / 360 * clamped)
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(startClock - 90))
+                .padding(lineWidth / 2)
+
+            if showsTicks {
+                ForEach(0..<11, id: \.self) { index in
+                    Capsule()
+                        .fill(Theme.secondaryLabel.opacity(index % 5 == 0 ? 0.50 : 0.22))
+                        .frame(
+                            width: max(1, size * 0.010),
+                            height: index % 5 == 0 ? size * 0.075 : size * 0.045
+                        )
+                        .offset(y: -(size / 2 - lineWidth - size * 0.055))
+                        .rotationEffect(.degrees(startClock + sweep * Double(index) / 10.0))
+                }
+            }
+
+            Capsule()
+                .fill(color)
+                .frame(width: max(2, size * 0.016), height: size * 0.29)
+                .offset(y: -size * 0.145)
+                .rotationEffect(.degrees(startClock + sweep * clamped))
+                .animation(.easeOut(duration: 0.18), value: clamped)
+
+            Circle()
+                .fill(Theme.card)
+                .frame(width: size * 0.10, height: size * 0.10)
+                .overlay(
+                    Circle().stroke(color.opacity(0.85), lineWidth: max(1.5, size * 0.012))
+                )
+
+            VStack(spacing: 0) {
+                Text(valueText)
+                    .font(.system(size: size * 0.19, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.label)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+                    .minimumScaleFactor(0.4)
                 if !unit.isEmpty {
                     Text(unit)
-                        .font(.caption2)
+                        .font(.system(size: size * 0.080, weight: .medium))
                         .foregroundStyle(Theme.secondaryLabel)
                 }
             }
+            .offset(y: size * 0.235)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(width: size, height: size)
     }
 }
 
-/// 板上指标用的一行式小格子：左边名称，右边数值。
-struct MetricCell: View {
+/// 表盘小卡：标题 + 指针盘 + 说明。
+struct DialCard: View {
     let title: String
-    let value: String
-    var color: Color = Theme.label
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Text(value)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Theme.track.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-}
-
-/// 带实时走势线的小卡，首页一格一个指标。
-struct MiniTrendCard: View {
-    let title: String
-    let value: String
-    let unit: String
-    let values: [Double]
+    let valueText: String
+    var unit: String = ""
+    let fraction: Double
     var color: Color = Theme.accent
-    var sparklineHeight: CGFloat = 32
+    var caption: String? = nil
+    var size: CGFloat = 108
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
-                .lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                Text(unit)
-                    .font(.system(size: 9))
+        CardBox(title) {
+            VStack(spacing: 4) {
+                DialGauge(fraction: fraction, valueText: valueText, unit: unit, color: color, size: size)
+                Text(caption ?? " ")
+                    .font(.system(size: 10))
                     .foregroundStyle(Theme.secondaryLabel)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
-            Sparkline(values: values, color: color, height: sparklineHeight)
+            .frame(maxWidth: .infinity)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+/// 手机电量条：内部分 100 格，一格就是 1%。
+struct BatteryBar: View {
+    let fraction: Double
+    var color: Color = Theme.success
+    var height: CGFloat = 54
+    var segments: Int = 100
+
+    private var clamped: Double {
+        guard fraction.isFinite else { return 0 }
+        return min(max(fraction, 0), 1)
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let nubWidth = size.height * 0.13
+            let nubHeight = size.height * 0.36
+            let bodyWidth = size.width - nubWidth - 2
+            let strokeWidth: CGFloat = 2
+            let shellRect = CGRect(x: 1, y: 1, width: bodyWidth, height: size.height - 2)
+            let shell = Path(roundedRect: shellRect, cornerRadius: size.height * 0.24)
+            context.stroke(shell, with: .color(Theme.secondaryLabel.opacity(0.45)), lineWidth: strokeWidth)
+
+            let nubRect = CGRect(
+                x: bodyWidth + 2,
+                y: (size.height - nubHeight) / 2,
+                width: nubWidth,
+                height: nubHeight
+            )
+            context.fill(Path(roundedRect: nubRect, cornerRadius: nubHeight * 0.35),
+                         with: .color(Theme.secondaryLabel.opacity(0.45)))
+
+            let inset: CGFloat = 5
+            let inner = CGRect(
+                x: shellRect.minX + inset,
+                y: shellRect.minY + inset,
+                width: shellRect.width - inset * 2,
+                height: shellRect.height - inset * 2
+            )
+            guard inner.width > 4, inner.height > 2 else { return }
+            let gap: CGFloat = 1.2
+            let count = max(segments, 1)
+            let segWidth = max((inner.width - gap * CGFloat(count - 1)) / CGFloat(count), 0.5)
+            let filled = Int((clamped * Double(count)).rounded())
+
+            for index in 0..<count {
+                let rect = CGRect(
+                    x: inner.minX + CGFloat(index) * (segWidth + gap),
+                    y: inner.minY,
+                    width: segWidth,
+                    height: inner.height
+                )
+                let fill = index < filled ? color : Theme.track.opacity(0.55)
+                context.fill(Path(roundedRect: rect, cornerRadius: segWidth * 0.4), with: .color(fill))
+            }
+        }
+        .frame(height: height)
     }
 }
 
@@ -206,118 +258,28 @@ struct StateChip: View {
     }
 }
 
-/// 整圆环，首屏放 SOC 用。
-struct RingGauge: View {
-    let fraction: Double
-    let valueText: String
-    let unit: String
-    var color: Color = Theme.accent
-    var size: CGFloat = 96
-    var lineWidth: CGFloat = 11
-
-    private var clamped: CGFloat {
-        guard fraction.isFinite else { return 0 }
-        return CGFloat(min(max(fraction, 0), 1))
-    }
+/// 板上指标用的一行式小格子。
+struct MetricCell: View {
+    let title: String
+    let value: String
+    var color: Color = Theme.label
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Theme.track, lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0, to: clamped)
-                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            VStack(spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 1) {
-                    Text(valueText)
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                    Text(unit)
-                        .font(.caption2)
-                }
-                .foregroundStyle(Theme.label)
-            }
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(value)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
         }
-        .frame(width: size, height: size)
-    }
-}
-
-/// 轻量走势线，不依赖 Charts，用来放小卡片的实时趋势。
-struct Sparkline: View {
-    let values: [Double]
-    var color: Color = Theme.accent
-    var height: CGFloat = 34
-
-    var body: some View {
-        GeometryReader { geo in
-            let points = normalized(in: geo.size)
-            ZStack {
-                if points.count > 1 {
-                    fillPath(points, height: geo.size.height)
-                        .fill(
-                            LinearGradient(
-                                colors: [color.opacity(0.32), color.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    linePath(points)
-                        .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-                } else {
-                    Rectangle()
-                        .fill(Theme.track.opacity(0.4))
-                        .frame(height: 1)
-                }
-            }
-        }
-        .frame(height: height)
-    }
-
-    private func normalized(in size: CGSize) -> [CGPoint] {
-        guard values.count > 1, size.width > 0, size.height > 0 else { return [] }
-        var low = Double.greatestFiniteMagnitude
-        var high = -Double.greatestFiniteMagnitude
-        var valid = 0
-        for value in values where value.isFinite {
-            valid += 1
-            if value < low { low = value }
-            if value > high { high = value }
-        }
-        guard valid > 1 else { return [] }
-        if high - low < 0.0001 {
-            low -= 1
-            high += 1
-        }
-        let span = high - low
-        let stepX = size.width / CGFloat(values.count - 1)
-        var result: [CGPoint] = []
-        result.reserveCapacity(values.count)
-        for (index, value) in values.enumerated() {
-            let safe = value.isFinite ? value : low
-            let ratio = (safe - low) / span
-            let y = size.height - 2 - CGFloat(ratio) * (size.height - 4)
-            result.append(CGPoint(x: CGFloat(index) * stepX, y: y))
-        }
-        return result
-    }
-
-    private func linePath(_ points: [CGPoint]) -> Path {
-        var path = Path()
-        if points.isEmpty { return path }
-        path.move(to: points[0])
-        for point in points.dropFirst() {
-            path.addLine(to: point)
-        }
-        return path
-    }
-
-    private func fillPath(_ points: [CGPoint], height: CGFloat) -> Path {
-        var path = linePath(points)
-        guard let first = points.first, let last = points.last else { return path }
-        path.addLine(to: CGPoint(x: last.x, y: height))
-        path.addLine(to: CGPoint(x: first.x, y: height))
-        path.closeSubpath()
-        return path
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Theme.track.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
