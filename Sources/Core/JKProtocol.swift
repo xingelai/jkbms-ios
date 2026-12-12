@@ -126,6 +126,29 @@ struct JKCellInfo: Equatable {
         if maxCellVoltage > 4.0 { return "高压锂" }
         return "三元"
     }
+
+    var powerKw: Double { power / 1000.0 }
+
+    var chargeStateText: String {
+        if charging { return "充电中" }
+        if discharging { return "放电中" }
+        return "静置"
+    }
+
+    /// 只把有效的温度（> -100 ℃）算进最高/平均，没接的探头会是 -100 以下。
+    var validTemperatures: [Double] {
+        [temp1, temp2, temp3, temp4, temp5].filter { $0.isFinite && $0 > -100 }
+    }
+
+    var hottestTemperature: Double? { validTemperatures.max() }
+
+    var coolestTemperature: Double? { validTemperatures.min() }
+
+    var averageTemperature: Double? {
+        let list = validTemperatures
+        guard !list.isEmpty else { return nil }
+        return list.reduce(0, +) / Double(list.count)
+    }
 }
 
 // MARK: - 告警位定义
@@ -160,7 +183,7 @@ enum JKProtocol {
     static func checksum(_ bytes: [UInt8], length: Int) -> UInt8 {
         var sum: UInt8 = 0
         var index = 0
-        let limit = Swift.min(length, bytes.count)
+        let limit = min(length, bytes.count)
         while index < limit {
             sum = sum &+ bytes[index]
             index += 1
