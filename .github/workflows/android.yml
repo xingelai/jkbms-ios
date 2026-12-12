@@ -29,9 +29,12 @@ jobs:
 
       - name: Assemble debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --console=plain
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee gradle-build.log
 
       - name: Collect APK
+        if: success()
         run: |
           mkdir -p out
           cp android/app/build/outputs/apk/debug/app-debug.apk out/JKBMS-Android-2.0.0.apk
@@ -41,12 +44,14 @@ jobs:
           cat JKBMS-Android-2.0.0.apk.sha256
 
       - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: jkbms-android-apk
           path: out/*
 
       - name: Publish prerelease
+        if: success()
         uses: softprops/action-gh-release@v1
         with:
           tag_name: android-${{ github.run_number }}
@@ -54,3 +59,17 @@ jobs:
           prerelease: true
           files: |
             out/JKBMS-Android-2.0.0.apk
+
+      - name: Publish error log on failure
+        if: failure()
+        run: |
+          set -e
+          LOG=android/gradle-build.log
+          if [ ! -f "$LOG" ]; then echo "no gradle log captured" > "$LOG"; fi
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          cp "$LOG" build-error.txt
+          git checkout -B android-error-${{ github.run_number }}
+          git add -f build-error.txt
+          git commit -m "android build error ${{ github.run_number }}" || true
+          git push -f origin HEAD:android-error-${{ github.run_number }}
