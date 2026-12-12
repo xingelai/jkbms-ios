@@ -29,7 +29,7 @@ jobs:
 
       - name: Assemble debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --console=plain
 
       - name: Collect APK
         run: |
@@ -54,25 +54,3 @@ jobs:
           prerelease: true
           files: |
             out/JKBMS-Android-2.0.0.apk
-
-      - name: Save build error log
-        if: failure()
-        run: |
-          mkdir -p logs
-          gradle assembleDebug --no-daemon --stacktrace > logs/build.log 2>&1 || true
-          echo "--- build.log ---" > logs/build-error.txt
-          tail -n 400 logs/build-error.txt >> logs/build-error.txt || true
-
-      - name: Push error log branch
-        if: failure()
-        run: |
-          set -e
-          git config user.name "ci-bot"
-          git config user.email "ci-bot@users.noreply.github.com"
-          git checkout --orphan android-error-${{ github.run_number }} || true
-          git rm -rf --cached . > /dev/null 2>&1 || true
-          printf '%s\n' "Android build failed. See https://github.com/${{ github.repository }}/actions" > build-error.txt
-          gradle --version >> build-error.txt 2>&1 || true
-          git add build-error.txt
-          git commit -m "android build error ${{ github.run_number }}" || true
-          git push origin HEAD:android-error-${{ github.run_number }} --force || true
