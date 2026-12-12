@@ -22,11 +22,16 @@ struct EnergyState: Equatable {
     var totalDistanceKm: Double = 0
     var totalKmPerAh: Double?
     var remainingAh: Double?
+    var packVoltage: Double = 0
+    var remainingKwh: Double?
+    var tripNetKwh: Double = 0
+    var totalNetKwh: Double = 0
+    var whPerKm: Double?
     var estimatedRangeKm: Double?
 }
 
 /// JK 的电流方向：负数放电，正数充电或回收。
-/// 这里用单调时钟把电流积分成安时、把 GPS 速度积分成里程，再算 km/Ah。
+/// 这里用单调时钟把电流积分成安时、把 GPS 速度积分成里程，再算 km/Ah 与 Wh/km。
 final class EnergyTracker: ObservableObject {
 
     private struct Bucket {
@@ -59,6 +64,7 @@ final class EnergyTracker: ObservableObject {
     private var consecutiveFixes = 0
 
     private var remainingAh: Double?
+    private var packVoltage: Double = 0
     private var tripDischargedAh = 0.0
     private var tripRecoveredAh = 0.0
     private var tripDistanceKm = 0.0
@@ -118,9 +124,12 @@ final class EnergyTracker: ObservableObject {
         publish()
     }
 
-    func onBmsSample(currentA: Double, capacityRemainingAh: Double?, nowMs: Double) {
+    func onBmsSample(currentA: Double, capacityRemainingAh: Double?, totalVoltage: Double, nowMs: Double) {
         if let capacity = capacityRemainingAh, capacity.isFinite, capacity >= 0 {
             remainingAh = capacity
+        }
+        if totalVoltage.isFinite, totalVoltage > 1 {
+            packVoltage = totalVoltage
         }
         guard collecting, integrationEnabled, currentA.isFinite else {
             lastCurrentA = nil
@@ -425,8 +434,18 @@ final class EnergyTracker: ObservableObject {
         next.totalDistanceKm = totalDistanceKm
         next.totalKmPerAh = totalEfficiency
         next.remainingAh = remainingAh
-        if let remaining = remainingAh, let efficiencyValue = rangeEfficiency {
-            next.estimatedRangeKm = max(remaining * efficiencyValue, 0)
+        next.packVoltage = packVoltage
+        let volts = packVoltage > 1 ? packVoltage : 0
+        next.tripNetKwh = volts * tripNet / 1000.0
+        next.totalNetKwh = volts * totalNet / 1000.0
+        if let remaining = remainingAh, volts > 0 {
+            next.remainingKwh = remaining * volts / 1000.0
+            if let efficiencyValue = rangeEfficiency {
+                next.estimatedRangeKm = max(remaining * efficiencyValue, 0)
+            }
+        }
+        if visibleDistance >= 0.1, tripNet > 0.005, volts > 0 {
+            next.whPerKm = volts * tripNet / visibleDistance
         }
         state = next
     }
