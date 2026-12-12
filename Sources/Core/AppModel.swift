@@ -47,15 +47,14 @@ final class AppModel: ObservableObject {
     private func handleSample(_ info: JKCellInfo) {
         let now = Date()
 
-        // 首帧立刻上屏，之后最多 13 Hz 刷新，避免 10 fps 轮询把整页视图反复重算。
-        if latest == nil || now.timeIntervalSince(lastPublishAt) >= 0.075 {
+        // 首帧立刻上屏；之后 6~7 帧/秒封顶，避免重绘把主线程占满、拖慢蓝牙心跳。
+        if latest == nil || now.timeIntervalSince(lastPublishAt) >= 0.15 {
             lastPublishAt = now
             latest = info
         }
 
         energy.onBmsSample(info, nowMs: uptimeMs)
 
-        // 曲线按 1 Hz 记点就够了，7200 点仍然覆盖两小时。
         if now.timeIntervalSince(lastTrendAt) >= 0.9 {
             lastTrendAt = now
             let sample = TrendSample(

@@ -46,6 +46,12 @@ struct BluetoothView: View {
                 MetricCell(title: "数据命令", value: ble.activeCommand)
                 MetricCell(title: "电芯帧", value: "\(ble.cellFrameCount)")
                 MetricCell(title: "其它帧", value: "\(ble.otherFrameCount)")
+                MetricCell(title: "已发请求", value: "\(ble.txCount)")
+                MetricCell(
+                    title: "无回包",
+                    value: "\(ble.timeoutCount)",
+                    color: ble.timeoutCount > 0 ? Theme.warning : Theme.label
+                )
                 MetricCell(title: "实时帧率", value: JKFormat.number(ble.framesPerSecond, digits: 1) + " fps")
                 MetricCell(
                     title: "首帧延迟",
@@ -59,14 +65,19 @@ struct BluetoothView: View {
                     color: ble.passwordAccepted == false ? Theme.warning : Theme.label
                 )
                 MetricCell(
-                    title: "写入",
-                    value: ble.writeBlocked ? "等待缓冲" : "就绪",
-                    color: ble.writeBlocked ? Theme.warning : Theme.label
+                    title: "自动重建",
+                    value: "\(ble.recoveryCount) 次",
+                    color: ble.recoveryCount > 0 ? Theme.warning : Theme.label
                 )
             }
 
             if let last = ble.lastFrameAt {
                 Text("最后数据：\(last.formatted(date: .omitted, time: .standard))")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryLabel)
+            }
+            if let sent = ble.lastSendAt {
+                Text("最后发送：\(sent.formatted(date: .omitted, time: .standard))")
                     .font(.caption2)
                     .foregroundStyle(Theme.secondaryLabel)
             }
@@ -113,7 +124,6 @@ struct BluetoothView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .disabled(settings.lastDeviceID.isEmpty)
 
                 Button(role: .destructive) {
                     ble.disconnect()
@@ -123,6 +133,14 @@ struct BluetoothView: View {
                 }
                 .buttonStyle(.bordered)
             }
+            Button {
+                ble.forceRecover()
+            } label: {
+                Text("强制重建通道")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(Theme.warning)
             Toggle("只显示 JK 设备（名称含 JK 或广播 FFE0）", isOn: $settings.jkOnly)
                 .font(.footnote)
         }
@@ -163,7 +181,7 @@ struct BluetoothView: View {
                 }
             }
             .pickerStyle(.segmented)
-            Text("当前：\(settings.pollRate.subtitle)。一条请求在途、收到回包才发下一条，档位越高数据越跟手。")
+            Text("当前：\(settings.pollRate.subtitle)。一条请求在途，收到回包才发下一条。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
 
@@ -188,6 +206,10 @@ struct BluetoothView: View {
             }
             .buttonStyle(.borderless)
             .tint(Theme.accent)
+
+            Text("断流 6 秒或连续 3 次无回包时，会自动重开通知订阅重建通道。")
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
         }
     }
 
@@ -205,7 +227,7 @@ struct BluetoothView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
             }
-            Text("密码只做本地比对（读设备信息帧里的密码字段），只读的电芯数据不靠密码，连上就会出数。")
+            Text("密码只做本地比对（读设备信息帧里的密码字段），只读的电芯数据不靠密码。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
         }
