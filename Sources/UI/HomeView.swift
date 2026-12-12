@@ -7,16 +7,25 @@ struct HomeView: View {
 
     private let twoColumns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
+    private var info: JKCellInfo? { model.latest }
+    private var state: EnergyState { model.energy.state }
+
+    private var recent: [TrendSample] {
+        let all = model.samples
+        if all.count <= 80 { return all }
+        return Array(all.suffix(80))
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    gaugeCard
-                    statusGrid
-                    alarmCard
-                    mosCard
-                    temperatureCard
+                    heroCard
+                    miniCards
                     cellsCard
+                    stripCard
+                    alarmCard
+                    boardCard
                     if settings.gpsEnabled {
                         energyCard
                     }
@@ -25,7 +34,7 @@ struct HomeView: View {
                 .padding(.vertical, 12)
             }
             .background(Theme.background.ignoresSafeArea())
-            .navigationTitle("信息")
+            .navigationTitle(ble.connectedDeviceName.isEmpty ? "信息" : ble.connectedDeviceName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -42,69 +51,229 @@ struct HomeView: View {
         }
     }
 
-    private var gaugeCard: some View {
-        let gauge = GaugeData.make(source: settings.gaugeSource, info: model.latest)
+    // MARK: - 首屏
+
+    private var heroCard: some View {
+        let soc = info?.soc ?? 0
         return CardBox {
-            VStack(spacing: 10) {
-                ArcGauge(
-                    fraction: gauge.fraction,
-                    valueText: gauge.value,
-                    unit: gauge.unit,
-                    caption: gauge.caption,
-                    color: gauge.color
-                )
-                HStack(spacing: 20) {
-                    footerItem(title: "总电压", value: model.latest.map { JKFormat.number($0.totalVoltage, digits: 2) + " V" } ?? "--")
-                    footerItem(title: "电流", value: model.latest.map { JKFormat.number($0.current, digits: 2) + " A" } ?? "--")
-                    footerItem(title: "功率", value: model.latest.map { JKFormat.number($0.power, digits: 0) + " W" } ?? "--")
+            VStack(spacing: 14) {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("总电压")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondaryLabel)
+                        HeroNumber(
+                            value: info.map { JKFormat.number($0.totalVoltage, digits: 2) } ?? "--",
+                            unit: "V"
+                        )
+                        Text(cellSummary)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.secondaryLabel)
+                    }
+                    Spacer(minLength: 0)
+                    RingGauge(
+                        fraction: Double(soc) / 100.0,
+                        valueText: info == nil ? "--" : "\(soc)",
+                        unit: "%",
+                        color: GaugeData.socColor(soc)
+                    )
+                }
+
+                Divider().overlay(Theme.track)
+
+                HStack(alignment: .top, spacing: 10) {
+                    energyBlock
+                    Spacer(minLength: 6)
+                    rangeBlock
                 }
             }
-            .frame(maxWidth: .infinity)
         }
     }
 
-    private func footerItem(title: String, value: String) -> some View {
-        VStack(spacing: 2) {
+    private var energyBlock: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("剩余能量")
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryLabel)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(info.map { JKFormat.number($0.remainingEnergyKwh, digits: 2) } ?? "--")
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.accentAlt)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                Text("kWh")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryLabel)
+            }
+            Text("满充 \(fullEnergyText) kWh · \(capacityText) Ah")
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
+        }
+    }
+
+    private var rangeBlock: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text("预估续航")
+                .font(.caption)
+                .foregroundStyle(Theme.secondaryLabel)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(state.estimatedRangeKm.map { JKFormat.number($0, digits: 0) } ?? "--")
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.label)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                Text("km")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondaryLabel)
+            }
+            Text(whPerKmText)
+                .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
+        }
+    }
+
+    // MARK: - 三张带走势的小卡
+
+    private var miniCards: some View {
+        HStack(spacing: 10) {
+            miniMetric(
+                title: "当前功率",
+                value: info.map { JKFormat.number($0.power, digits: 0) } ?? "--",
+                unit: "W",
+                values: recent.map { $0.power },
+                color: Theme.accent
+            )
+            miniMetric(
+                title: "当前电流",
+                value: info.map { JKFormat.number($0.current, digits: 2) } ?? "--",
+                unit: "A",
+                values: recent.map { $0.current },
+                color: Theme.accentAlt
+            )
+            miniMetric(
+                title: "实时压差",
+                value: info.map { JKFormat.number($0.deltaCellVoltage * 1000, digits: 0) } ?? "--",
+                unit: "mV",
+                values: recent.map { $0.delta * 1000 },
+                color: Theme.warning
+            )
+        }
+    }
+
+    private func miniMetric(title: String, value: String, unit: String, values: [Double], color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.caption2)
+                .foregroundStyle(Theme.secondaryLabel)
+                .lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.label)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                Text(unit)
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.secondaryLabel)
+            }
+            Sparkline(values: values, color: color, height: 30)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - 单串电压
+
+    private var cellsCard: some View {
+        let voltages = info?.cellVoltages ?? []
+        let indices = info?.enabledCellIndices ?? []
+        return CardBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("单串电压")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.label)
+                    Spacer(minLength: 4)
+                    Text(deltaSummary)
+                        .font(.caption2)
+                        .foregroundStyle(deltaColor)
+                }
+
+                if indices.isEmpty {
+                    Text("暂无电芯数据")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.secondaryLabel)
+                } else {
+                    CellBars(
+                        voltages: voltages,
+                        indices: indices,
+                        minIndex: info?.minCellIndex ?? 0,
+                        maxIndex: info?.maxCellIndex ?? 0,
+                        low: (info?.minCellVoltage ?? 3.0) - 0.04,
+                        high: (info?.maxCellVoltage ?? 3.6) + 0.02
+                    )
+                    HStack(spacing: 10) {
+                        Text("最低 #\(info?.minCellIndex ?? 0)  \(JKFormat.number(info?.minCellVoltage ?? 0, digits: 3)) V")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.accentAlt)
+                        Spacer(minLength: 4)
+                        Text("最高 #\(info?.maxCellIndex ?? 0)  \(JKFormat.number(info?.maxCellVoltage ?? 0, digits: 3)) V")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.danger)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 一行状态条
+
+    private var stripCard: some View {
+        HStack(spacing: 0) {
+            stripItem(title: "已放电", value: "\(JKFormat.number(state.tripDischargedAh, digits: 2)) Ah")
+            stripSeparator
+            stripItem(title: "循环", value: info.map { "\($0.cycleCount) 次" } ?? "--")
+            stripSeparator
+            stripItem(title: "剩余容量", value: "\(capacityText) Ah")
+            stripSeparator
+            stripItem(title: "MOS", value: info.map { JKFormat.temperature($0.mosTemperature) + "℃" } ?? "--")
+        }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var stripSeparator: some View {
+        Rectangle()
+            .fill(Theme.track)
+            .frame(width: 1, height: 22)
+    }
+
+    private func stripItem(title: String, value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(title)
+                .font(.system(size: 9))
                 .foregroundStyle(Theme.secondaryLabel)
             Text(value)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Theme.label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
         }
+        .frame(maxWidth: .infinity)
     }
 
-    private var statusGrid: some View {
-        let info = model.latest
-        return LazyVGrid(columns: twoColumns, spacing: 10) {
-            StatTile(title: "剩余电量 SOC", value: info.map { "\($0.soc)" } ?? "--", unit: "%",
-                     valueColor: info.map { GaugeData.socColor($0.soc) } ?? Theme.label)
-            StatTile(title: "健康度 SOH", value: info.map { "\($0.soh)" } ?? "--", unit: "%")
-            StatTile(title: "剩余容量", value: info.map { JKFormat.number($0.capacityRemainingAh, digits: 1) } ?? "--", unit: "Ah")
-            StatTile(title: "满充容量", value: info.map { JKFormat.number($0.fullChargeCapacityAh, digits: 1) } ?? "--", unit: "Ah")
-            StatTile(title: "循环次数", value: info.map { "\($0.cycleCount)" } ?? "--", unit: "次")
-            StatTile(title: "运行时间", value: info.map { JKFormat.runtime($0.totalRuntimeSeconds) } ?? "--")
-            StatTile(title: "压差", value: info.map { JKFormat.number($0.deltaCellVoltage * 1000, digits: 0) } ?? "--", unit: "mV",
-                     valueColor: deltaColor(info?.deltaCellVoltage ?? 0))
-            StatTile(title: "电芯数量", value: info.map { "\($0.enabledCellCount)" } ?? "--", unit: "串")
-        }
-    }
-
-    private func deltaColor(_ delta: Double) -> Color {
-        if delta >= 0.08 { return Theme.danger }
-        if delta >= 0.04 { return Theme.warning }
-        return Theme.label
-    }
+    // MARK: - 告警
 
     private var alarmCard: some View {
-        let alarms = model.latest?.alarmLabels ?? []
-        let mask = model.latest?.errorsMask ?? 0
-        return CardBox("告警") {
+        let alarms = info?.alarmLabels ?? []
+        return CardBox("告警详情") {
             if alarms.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(Theme.success)
-                    Text(model.latest == nil ? "暂无数据" : "无告警")
+                    Text(info == nil ? "暂无数据" : "无")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondaryLabel)
                 }
@@ -120,56 +289,178 @@ struct HomeView: View {
                                 .foregroundStyle(Theme.label)
                         }
                     }
-                    Text(String(format: "掩码 0x%08X", mask))
-                        .font(.caption2)
-                        .foregroundStyle(Theme.secondaryLabel)
                 }
             }
         }
     }
 
-    private var mosCard: some View {
-        let info = model.latest
-        return CardBox("开关状态") {
-            HStack(spacing: 8) {
-                StateChip(title: "充电 MOS", active: info?.chargingMosEnabled ?? false)
-                StateChip(title: "放电 MOS", active: info?.dischargingMosEnabled ?? false)
-                StateChip(title: "预充", active: info?.prechargingEnabled ?? false)
-            }
-            HStack(spacing: 8) {
-                StateChip(title: "均衡", active: info?.balancingEnabled ?? false)
-                StateChip(title: "加热", active: info?.heatingEnabled ?? false)
-                if let info, info.emergencyCountdownSeconds > 0 {
-                    StateChip(title: "倒计时 \(info.emergencyCountdownSeconds)s", active: true)
-                }
+    // MARK: - 板上指标
+
+    private var boardCard: some View {
+        CardBox("板上指标") {
+            LazyVGrid(columns: twoColumns, spacing: 8) {
+                MetricCell(
+                    title: "压差",
+                    value: info.map { JKFormat.number($0.deltaCellVoltage * 1000, digits: 0) + " mV" } ?? "--",
+                    color: deltaColor
+                )
+                MetricCell(
+                    title: "均衡电流",
+                    value: info.map { JKFormat.number($0.balanceCurrent, digits: 3) + " A" } ?? "--"
+                )
+                MetricCell(
+                    title: "平均单体",
+                    value: info.map { JKFormat.number($0.avgCellVoltage, digits: 3) + " V" } ?? "--"
+                )
+                MetricCell(
+                    title: "功率 MOS 温度",
+                    value: info.map { JKFormat.temperature($0.mosTemperature) + " ℃" } ?? "--",
+                    color: tempColor(info?.mosTemperature)
+                )
+                MetricCell(title: "电池温度 T1/T2", value: tempPair(info?.temp1, info?.temp2))
+                MetricCell(title: "温度 T3/T4", value: tempPair(info?.temp3, info?.temp4))
+                MetricCell(title: "循环次数", value: info.map { "\($0.cycleCount)" } ?? "--")
+                MetricCell(
+                    title: "满充容量",
+                    value: info.map { JKFormat.number($0.fullChargeCapacityAh, digits: 1) + " Ah" } ?? "--"
+                )
+                MetricCell(title: "剩余容量", value: "\(capacityText) Ah")
+                MetricCell(
+                    title: "SOH 健康度",
+                    value: info.map { "\($0.soh) %" } ?? "--",
+                    color: sohColor
+                )
+                MetricCell(title: "电池类型", value: info?.chemistryLabel ?? "--")
+                MetricCell(title: "总容量 kWh", value: "\(fullEnergyText) kWh")
+                MetricCell(
+                    title: "充电 MOS",
+                    value: onOff(info?.chargingMosEnabled),
+                    color: mosColor(info?.chargingMosEnabled)
+                )
+                MetricCell(
+                    title: "放电 MOS",
+                    value: onOff(info?.dischargingMosEnabled),
+                    color: mosColor(info?.dischargingMosEnabled)
+                )
+                MetricCell(
+                    title: "预充",
+                    value: onOff(info?.prechargingEnabled),
+                    color: mosColor(info?.prechargingEnabled)
+                )
+                MetricCell(
+                    title: "均衡 MOS",
+                    value: onOff(info?.balancingEnabled),
+                    color: mosColor(info?.balancingEnabled)
+                )
+                MetricCell(
+                    title: "加热",
+                    value: onOff(info?.heatingEnabled),
+                    color: mosColor(info?.heatingEnabled)
+                )
+                MetricCell(
+                    title: "应急时间",
+                    value: info.map { "\($0.emergencyCountdownSeconds) s" } ?? "--"
+                )
+                MetricCell(
+                    title: "充电阶段 ID",
+                    value: info.map { "\($0.chargeStatusId)" } ?? "--"
+                )
+                MetricCell(
+                    title: "运行时间",
+                    value: info.map { JKFormat.runtime($0.totalRuntimeSeconds) } ?? "--"
+                )
+                MetricCell(title: "告警掩码", value: maskText)
+                MetricCell(
+                    title: "电芯数量",
+                    value: info.map { "\($0.enabledCellCount) 串" } ?? "--"
+                )
             }
         }
     }
 
-    private var temperatureCard: some View {
-        let info = model.latest
-        return CardBox("温度") {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                tempItem("MOS", info?.mosTemperature)
-                tempItem("T1", info?.temp1)
-                tempItem("T2", info?.temp2)
-                tempItem("T3", info?.temp3)
-                tempItem("T4", info?.temp4)
-                tempItem("T5", info?.temp5)
-            }
-        }
-    }
+    // MARK: - 能效
 
-    private func tempItem(_ title: String, _ value: Double?) -> some View {
-        VStack(spacing: 2) {
-            Text(title)
+    private var energyCard: some View {
+        CardBox("能效估算") {
+            LazyVGrid(columns: twoColumns, spacing: 8) {
+                MetricCell(title: "本次里程", value: "\(JKFormat.number(state.tripDistanceKm, digits: 2)) km")
+                MetricCell(title: "本次净耗电", value: "\(JKFormat.number(state.tripNetAh, digits: 2)) Ah")
+                MetricCell(title: "本次耗能", value: "\(JKFormat.number(state.tripNetKwh, digits: 3)) kWh")
+                MetricCell(title: "百公里能耗", value: whPerKmText)
+                MetricCell(
+                    title: "本次能效",
+                    value: state.tripKmPerAh.map { JKFormat.number($0, digits: 2) + " km/Ah" } ?? "--"
+                )
+                MetricCell(
+                    title: "预计里程",
+                    value: state.estimatedRangeKm.map { JKFormat.number($0, digits: 1) + " km" } ?? "--"
+                )
+                MetricCell(title: "TOTAL 里程", value: "\(JKFormat.number(state.totalDistanceKm, digits: 1)) km")
+                MetricCell(
+                    title: "TOTAL 能效",
+                    value: state.totalKmPerAh.map { JKFormat.number($0, digits: 2) + " km/Ah" } ?? "--"
+                )
+            }
+            Text("GPS 速度：\(model.location.speedKmh.map { JKFormat.number($0, digits: 1) + " km/h" } ?? "--") · \(model.location.signal.rawValue)")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
-            Text(value.map { JKFormat.temperature($0) + "℃" } ?? "--")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(tempColor(value))
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - 文案
+
+    private var cellSummary: String {
+        guard let info else { return "-- 串 · 均值 -- V" }
+        return "\(info.enabledCellCount) 串 · 均值 \(JKFormat.number(info.avgCellVoltage, digits: 3)) V"
+    }
+
+    private var capacityText: String {
+        info.map { JKFormat.number($0.capacityRemainingAh, digits: 1) } ?? "--"
+    }
+
+    private var fullEnergyText: String {
+        guard let info, info.totalVoltage > 1 else { return "--" }
+        return JKFormat.number(info.fullChargeEnergyKwh, digits: 2)
+    }
+
+    private var whPerKmText: String {
+        state.whPerKm.map { JKFormat.number($0, digits: 1) + " Wh/km" } ?? "-- Wh/km"
+    }
+
+    private var maskText: String {
+        guard let info else { return "--" }
+        return String(format: "0x%08X", info.errorsMask)
+    }
+
+    private var deltaColor: Color {
+        guard let info else { return Theme.secondaryLabel }
+        if info.deltaCellVoltage >= 0.08 { return Theme.danger }
+        if info.deltaCellVoltage >= 0.04 { return Theme.warning }
+        return Theme.secondaryLabel
+    }
+
+    private var deltaSummary: String {
+        guard let info, !info.enabledCellIndices.isEmpty else { return "压差 --" }
+        let average = info.avgCellVoltage
+        var deviated = 0
+        for index in info.enabledCellIndices where index < info.cellVoltages.count {
+            if abs(info.cellVoltages[index] - average) >= 0.02 { deviated += 1 }
+        }
+        let millivolts = JKFormat.number(info.deltaCellVoltage * 1000, digits: 0)
+        return "压差 \(millivolts) mV · 偏离 \(deviated) 只"
+    }
+
+    private var sohColor: Color {
+        guard let info else { return Theme.label }
+        if info.soh < 70 { return Theme.danger }
+        if info.soh < 85 { return Theme.warning }
+        return Theme.success
+    }
+
+    private func tempPair(_ first: Double?, _ second: Double?) -> String {
+        let left = first.flatMap { $0 > -100 ? JKFormat.temperature($0) : nil } ?? "-"
+        let right = second.flatMap { $0 > -100 ? JKFormat.temperature($0) : nil } ?? "-"
+        return "\(left) / \(right) ℃"
     }
 
     private func tempColor(_ value: Double?) -> Color {
@@ -179,65 +470,13 @@ struct HomeView: View {
         return Theme.label
     }
 
-    private var cellsCard: some View {
-        let info = model.latest
-        let indices = info?.enabledCellIndices ?? []
-        let columns = [GridItem(.adaptive(minimum: 68), spacing: 8)]
-        return CardBox("电芯电压") {
-            if let info, !indices.isEmpty {
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(indices, id: \.self) { index in
-                        cellChip(info: info, index: index)
-                    }
-                }
-                HStack(spacing: 14) {
-                    Text("最高 \(JKFormat.number(info.maxCellVoltage, digits: 3))V (#\(info.maxCellIndex))")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.danger)
-                    Text("最低 \(JKFormat.number(info.minCellVoltage, digits: 3))V (#\(info.minCellIndex))")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.accentAlt)
-                }
-            } else {
-                Text("暂无电芯数据")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryLabel)
-            }
-        }
+    private func onOff(_ value: Bool?) -> String {
+        guard let value else { return "--" }
+        return value ? "开" : "关"
     }
 
-    private func cellChip(info: JKCellInfo, index: Int) -> some View {
-        let voltage = info.cellVoltages.count > index ? info.cellVoltages[index] : 0
-        var color = Theme.label
-        if voltage <= info.minCellVoltage + 0.0005 { color = Theme.accentAlt }
-        if voltage >= info.maxCellVoltage - 0.0005 { color = Theme.danger }
-        return VStack(spacing: 1) {
-            Text(String(format: "%02d", index + 1))
-                .font(.system(size: 9))
-                .foregroundStyle(Theme.secondaryLabel)
-            Text(String(format: "%.3f", voltage))
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundStyle(color)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
-        .background(Theme.track.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var energyCard: some View {
-        let state = model.energy.state
-        return CardBox("能效估算") {
-            LazyVGrid(columns: twoColumns, spacing: 10) {
-                StatTile(title: "本次能效", value: state.tripKmPerAh.map { JKFormat.number($0, digits: 2) } ?? "--", unit: "km/Ah")
-                StatTile(title: "预计里程", value: state.estimatedRangeKm.map { JKFormat.number($0, digits: 1) } ?? "--", unit: "km")
-                StatTile(title: "本次里程", value: JKFormat.number(state.tripDistanceKm, digits: 2), unit: "km")
-                StatTile(title: "本次净耗电", value: JKFormat.number(state.tripNetAh, digits: 2), unit: "Ah")
-                StatTile(title: "TOTAL 里程", value: JKFormat.number(state.totalDistanceKm, digits: 1), unit: "km")
-                StatTile(title: "TOTAL 能效", value: state.totalKmPerAh.map { JKFormat.number($0, digits: 2) } ?? "--", unit: "km/Ah")
-            }
-            Text("GPS 速度：\(model.location.speedKmh.map { JKFormat.number($0, digits: 1) + " km/h" } ?? "--") · \(model.location.signal.rawValue)")
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
-        }
+    private func mosColor(_ value: Bool?) -> Color {
+        guard let value else { return Theme.secondaryLabel }
+        return value ? Theme.success : Theme.secondaryLabel
     }
 }
