@@ -1,0 +1,91 @@
+name: build-ipa
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    permissions:
+      contents: write
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 查看环境
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 编译未签名 App
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project JKBMS.xcodeproj \
+            -target JKBMS \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log
+
+      - name: 打包 IPA
+        run: |
+          set -e
+          APP_PATH="build/Release-iphoneos/JKBMS.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "没有找到编译产物 $APP_PATH"
+            tail -n 80 build.log
+            exit 1
+          fi
+          mkdir -p out/Payload
+          cp -R "$APP_PATH" out/Payload/
+          cd out
+          zip -qry JKBMS-unsigned.ipa Payload
+          ls -lh JKBMS-unsigned.ipa
+          shasum -a 256 JKBMS-unsigned.ipa | tee JKBMS-unsigned.ipa.sha256
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: JKBMS-unsigned-ipa
+          path: |
+            out/JKBMS-unsigned.ipa
+            out/JKBMS-unsigned.ipa.sha256
+
+      - name: 发布 Release（附带未签名 IPA）
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: JKBMS iOS 构建 ${{ github.run_number }}
+          body: |
+            自动构建的未签名 IPA，使用 Sideloadly / AltStore 自行签名后安装。
+            需要 iOS 16 或更新版本。
+          files: |
+            out/JKBMS-unsigned.ipa
+            out/JKBMS-unsigned.ipa.sha256
+          draft: false
+          prerelease: true
+
+      - name: 失败时归档日志到分支
+        if: failure()
+        run: |
+          if [ -f build.log ]; then tail -n 400 build.log > build-error.txt; else echo "no build.log" > build-error.txt; fi
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git checkout -B "build-error-${{ github.run_number }}"
+          git add -f build-error.txt
+          git commit -m "build error ${{ github.run_number }}" || true
+          git push -f origin "HEAD:build-error-${{ github.run_number }}" || true
