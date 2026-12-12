@@ -44,16 +44,24 @@ struct BluetoothView: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 MetricCell(title: "设备", value: ble.connectedDeviceName.isEmpty ? "--" : ble.connectedDeviceName)
                 MetricCell(title: "数据命令", value: ble.activeCommand)
+                MetricCell(title: "电芯帧", value: "\(ble.cellFrameCount)")
+                MetricCell(title: "其它帧", value: "\(ble.otherFrameCount)")
                 MetricCell(title: "实时帧率", value: JKFormat.number(ble.framesPerSecond, digits: 1) + " fps")
                 MetricCell(
                     title: "首帧延迟",
                     value: ble.firstFrameLatencyMs.map { "\($0) ms" } ?? "--"
                 )
-                MetricCell(title: "累计数据帧", value: "\(ble.frameCount)")
+                MetricCell(title: "最后帧类型", value: ble.lastFrameTypeText)
+                MetricCell(title: "帧头", value: ble.lastFrameHeadText)
                 MetricCell(
                     title: "密码校验",
                     value: passwordText,
                     color: ble.passwordAccepted == false ? Theme.warning : Theme.label
+                )
+                MetricCell(
+                    title: "写入",
+                    value: ble.writeBlocked ? "等待缓冲" : "就绪",
+                    color: ble.writeBlocked ? Theme.warning : Theme.label
                 )
             }
 
@@ -77,7 +85,7 @@ struct BluetoothView: View {
         switch ble.phase {
         case .ready: return Theme.success
         case .failed: return Theme.danger
-        case .connecting, .waitingPassword: return Theme.warning
+        case .connecting, .handshake: return Theme.warning
         default: return Theme.track
         }
     }
@@ -155,7 +163,7 @@ struct BluetoothView: View {
                 }
             }
             .pickerStyle(.segmented)
-            Text("\(settings.pollRate.title)：\(settings.pollRate.subtitle)。极速档数据最跟手，耗电略高；省电档适合长期挂机看储能。")
+            Text("当前：\(settings.pollRate.subtitle)。一条请求在途、收到回包才发下一条，档位越高数据越跟手。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
 
@@ -165,12 +173,21 @@ struct BluetoothView: View {
                 }
             }
             .pickerStyle(.segmented)
-            Text("自动模式会先用 0x96 探测，200 ms 内没回包立刻换 0x92，收到数据后锁定可用命令，不再逐帧来回切。")
+            Text("自动：先发 0x96（安卓原版用这条），4 秒没收到电芯帧才改试 0x92，收到数据后锁定。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
 
             Toggle("断开后自动重连", isOn: $settings.autoReconnect)
                 .font(.footnote)
+
+            Button {
+                ble.retryAuthentication()
+            } label: {
+                Text("重新握手（重发 0x97）")
+                    .font(.footnote)
+            }
+            .buttonStyle(.borderless)
+            .tint(Theme.accent)
         }
     }
 
@@ -188,7 +205,7 @@ struct BluetoothView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
             }
-            Text("密码只做本地比对，用于提示是否与保护板一致；只读的电池数据不依赖密码，连上就会出数。")
+            Text("密码只做本地比对（读设备信息帧里的密码字段），只读的电芯数据不靠密码，连上就会出数。")
                 .font(.caption2)
                 .foregroundStyle(Theme.secondaryLabel)
         }
