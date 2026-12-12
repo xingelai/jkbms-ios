@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  # App 图标原图。仓库里不放二进制，CI 需要时按这个地址取；想换图标直接改这里。
+  ICON_URL: "https://aka.doubaocdn.com/s/7bQ029ydVV"
+
 jobs:
   build:
     runs-on: macos-latest
@@ -19,6 +23,51 @@ jobs:
         run: |
           xcodebuild -version
           sw_vers
+
+      - name: 生成 App 图标
+        run: |
+          set -euo pipefail
+          if [ -f icon/AppIcon-1024.jpg ]; then
+            cp icon/AppIcon-1024.jpg icon-src.jpg
+          elif ! curl -fsSL --retry 3 --max-time 60 -H "User-Agent: Mozilla/5.0" "$ICON_URL" -o icon-src.jpg; then
+            echo "图标下载失败，本次构建不带自定义图标"
+          fi
+          if [ ! -s icon-src.jpg ]; then
+            echo "==> 降级：清空 AppIcon 名字，按无图标构建"
+            sed -i '' 's/ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon/ASSETCATALOG_COMPILER_APPICON_NAME: ""/' project.yml
+            grep -n "ASSETCATALOG_COMPILER_APPICON_NAME" project.yml
+            exit 0
+          fi
+          file icon-src.jpg
+          sips -s format png icon-src.jpg --out icon-src.png > /dev/null
+          sips -z 1024 1024 icon-src.png --out icon-1024.png > /dev/null
+          SET="Resources/Assets.xcassets/AppIcon.appiconset"
+          mkdir -p "$SET"
+          for pair in \
+            20:Icon-20~ipad.png \
+            40:Icon-20@2x~ipad.png \
+            40:Icon-20@2x~iphone.png \
+            60:Icon-20@3x~iphone.png \
+            29:Icon-29~ipad.png \
+            58:Icon-29@2x~ipad.png \
+            58:Icon-29@2x~iphone.png \
+            87:Icon-29@3x~iphone.png \
+            40:Icon-40~ipad.png \
+            80:Icon-40@2x~ipad.png \
+            80:Icon-40@2x~iphone.png \
+            120:Icon-40@3x~iphone.png \
+            120:Icon-60@2x~iphone.png \
+            180:Icon-60@3x~iphone.png \
+            76:Icon-76~ipad.png \
+            152:Icon-76@2x~ipad.png \
+            167:Icon-83.5@2x~ipad.png \
+            1024:Icon-1024.png ; do
+            px="${pair%%:*}"
+            name="${pair#*:}"
+            sips -z "$px" "$px" icon-1024.png --out "$SET/$name" > /dev/null
+          done
+          ls -1 "$SET"
+          sips -g pixelWidth -g pixelHeight icon-1024.png
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
@@ -41,6 +90,13 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build.log
 
+      - name: 检查图标是否进包
+        run: |
+          APP="build/Release-iphoneos/JKBMS.app"
+          ls -lh "$APP"
+          ls -1 "$APP" | grep -i appicon || echo "包里没有独立的 AppIcon PNG（图标可能已合进 Assets.car）"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$APP/Info.plist" || echo "Info.plist 没有 CFBundleIcons（说明本次按无图标构建）"
+
       - name: 打包 IPA
         run: |
           set -e
@@ -50,6 +106,7 @@ jobs:
             tail -n 80 build.log
             exit 1
           fi
+          rm -rf out
           mkdir -p out/Payload
           cp -R "$APP_PATH" out/Payload/
           cd out

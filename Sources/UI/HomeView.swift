@@ -4,37 +4,38 @@ struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var ble: BLEManager
+    @EnvironmentObject private var energy: EnergyTracker
 
     private let twoColumns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+    private let threeColumns = [
+        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: 8),
+        GridItem(.flexible(), spacing: 8)
+    ]
 
     private var info: JKCellInfo? { model.latest }
-    private var state: EnergyState { model.energy.state }
-
-    private var recent: [TrendSample] {
-        let all = model.samples
-        if all.count <= 80 { return all }
-        return Array(all.suffix(80))
-    }
+    private var state: EnergyState { energy.state }
+    private var recent: [TrendSample] { Array(model.samples.suffix(60)) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     heroCard
-                    miniCards
+                    trendGrid
                     cellsCard
-                    stripCard
+                    statusStrip
+                    mosCard
+                    temperatureCard
+                    storageCard
                     alarmCard
                     boardCard
-                    if settings.gpsEnabled {
-                        energyCard
-                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
             }
             .background(Theme.background.ignoresSafeArea())
-            .navigationTitle(ble.connectedDeviceName.isEmpty ? "信息" : ble.connectedDeviceName)
+            .navigationTitle(ble.connectedDeviceName.isEmpty ? "储能监控" : ble.connectedDeviceName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -42,8 +43,8 @@ struct HomeView: View {
                         Circle()
                             .fill(ble.phase == .ready ? Theme.success : Theme.track)
                             .frame(width: 8, height: 8)
-                        Text(ble.phase == .ready ? "在线" : "离线")
-                            .font(.caption)
+                        Text(ble.phase == .ready ? "\(JKFormat.number(ble.framesPerSecond, digits: 1)) fps" : "离线")
+                            .font(.caption2)
                             .foregroundStyle(Theme.secondaryLabel)
                     }
                 }
@@ -75,7 +76,7 @@ struct HomeView: View {
                         fraction: Double(soc) / 100.0,
                         valueText: info == nil ? "--" : "\(soc)",
                         unit: "%",
-                        color: GaugeData.socColor(soc)
+                        color: Theme.socColor(soc)
                     )
                 }
 
@@ -83,8 +84,8 @@ struct HomeView: View {
 
                 HStack(alignment: .top, spacing: 10) {
                     energyBlock
-                    Spacer(minLength: 6)
-                    rangeBlock
+                    Spacer(minLength: 4)
+                    powerBlock
                 }
             }
         }
@@ -111,76 +112,60 @@ struct HomeView: View {
         }
     }
 
-    private var rangeBlock: some View {
+    private var powerBlock: some View {
         VStack(alignment: .trailing, spacing: 3) {
-            Text("预估续航")
+            Text("当前功率")
                 .font(.caption)
                 .foregroundStyle(Theme.secondaryLabel)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(state.estimatedRangeKm.map { JKFormat.number($0, digits: 0) } ?? "--")
+                Text(info.map { JKFormat.number($0.power, digits: 0) } ?? "--")
                     .font(.system(size: 26, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.label)
+                    .foregroundStyle(stateColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
-                Text("km")
+                Text("W")
                     .font(.caption2)
                     .foregroundStyle(Theme.secondaryLabel)
             }
-            Text(whPerKmText)
+            Text(chargeStateText)
                 .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
+                .foregroundStyle(stateColor)
         }
     }
 
-    // MARK: - 三张带走势的小卡
+    // MARK: - 四张带走势的小卡
 
-    private var miniCards: some View {
-        HStack(spacing: 10) {
-            miniMetric(
-                title: "当前功率",
+    private var trendGrid: some View {
+        LazyVGrid(columns: twoColumns, spacing: 10) {
+            MiniTrendCard(
+                title: "功率",
                 value: info.map { JKFormat.number($0.power, digits: 0) } ?? "--",
                 unit: "W",
                 values: recent.map { $0.power },
                 color: Theme.accent
             )
-            miniMetric(
-                title: "当前电流",
+            MiniTrendCard(
+                title: "电流",
                 value: info.map { JKFormat.number($0.current, digits: 2) } ?? "--",
                 unit: "A",
                 values: recent.map { $0.current },
                 color: Theme.accentAlt
             )
-            miniMetric(
+            MiniTrendCard(
                 title: "实时压差",
                 value: info.map { JKFormat.number($0.deltaCellVoltage * 1000, digits: 0) } ?? "--",
                 unit: "mV",
                 values: recent.map { $0.delta * 1000 },
                 color: Theme.warning
             )
+            MiniTrendCard(
+                title: "剩余能量",
+                value: info.map { JKFormat.number($0.remainingEnergyKwh, digits: 2) } ?? "--",
+                unit: "kWh",
+                values: recent.map { $0.energy },
+                color: Theme.violet
+            )
         }
-    }
-
-    private func miniMetric(title: String, value: String, unit: String, values: [Double], color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
-                .lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                Text(unit)
-                    .font(.system(size: 9))
-                    .foregroundStyle(Theme.secondaryLabel)
-            }
-            Sparkline(values: values, color: color, height: 30)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     // MARK: - 单串电压
@@ -188,40 +173,28 @@ struct HomeView: View {
     private var cellsCard: some View {
         let voltages = info?.cellVoltages ?? []
         let indices = info?.enabledCellIndices ?? []
-        return CardBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("单串电压")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.label)
-                    Spacer(minLength: 4)
-                    Text(deltaSummary)
+        return CardBox("单串电压", trailing: deltaSummary) {
+            if indices.isEmpty {
+                Text("暂无电芯数据")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryLabel)
+            } else {
+                CellBars(
+                    voltages: voltages,
+                    indices: indices,
+                    minIndex: info?.minCellIndex ?? 0,
+                    maxIndex: info?.maxCellIndex ?? 0,
+                    low: (info?.minCellVoltage ?? 3.0) - 0.04,
+                    high: (info?.maxCellVoltage ?? 3.6) + 0.02
+                )
+                HStack(spacing: 10) {
+                    Text("最低 #\(info?.minCellIndex ?? 0)  \(JKFormat.number(info?.minCellVoltage ?? 0, digits: 3)) V")
                         .font(.caption2)
-                        .foregroundStyle(deltaColor)
-                }
-
-                if indices.isEmpty {
-                    Text("暂无电芯数据")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.secondaryLabel)
-                } else {
-                    CellBars(
-                        voltages: voltages,
-                        indices: indices,
-                        minIndex: info?.minCellIndex ?? 0,
-                        maxIndex: info?.maxCellIndex ?? 0,
-                        low: (info?.minCellVoltage ?? 3.0) - 0.04,
-                        high: (info?.maxCellVoltage ?? 3.6) + 0.02
-                    )
-                    HStack(spacing: 10) {
-                        Text("最低 #\(info?.minCellIndex ?? 0)  \(JKFormat.number(info?.minCellVoltage ?? 0, digits: 3)) V")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.accentAlt)
-                        Spacer(minLength: 4)
-                        Text("最高 #\(info?.maxCellIndex ?? 0)  \(JKFormat.number(info?.maxCellVoltage ?? 0, digits: 3)) V")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.danger)
-                    }
+                        .foregroundStyle(Theme.accentAlt)
+                    Spacer(minLength: 4)
+                    Text("最高 #\(info?.maxCellIndex ?? 0)  \(JKFormat.number(info?.maxCellVoltage ?? 0, digits: 3)) V")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.danger)
                 }
             }
         }
@@ -229,15 +202,15 @@ struct HomeView: View {
 
     // MARK: - 一行状态条
 
-    private var stripCard: some View {
+    private var statusStrip: some View {
         HStack(spacing: 0) {
-            stripItem(title: "已放电", value: "\(JKFormat.number(state.tripDischargedAh, digits: 2)) Ah")
+            stripItem(title: "剩余容量", value: "\(capacityText) Ah")
+            stripSeparator
+            stripItem(title: "满充容量", value: fullAhText)
             stripSeparator
             stripItem(title: "循环", value: info.map { "\($0.cycleCount) 次" } ?? "--")
             stripSeparator
-            stripItem(title: "剩余容量", value: "\(capacityText) Ah")
-            stripSeparator
-            stripItem(title: "MOS", value: info.map { JKFormat.temperature($0.mosTemperature) + "℃" } ?? "--")
+            stripItem(title: "SOH", value: info.map { "\($0.soh)%" } ?? "--")
         }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
@@ -264,16 +237,77 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
     }
 
+    // MARK: - MOS 状态
+
+    private var mosCard: some View {
+        CardBox("开关状态") {
+            HStack(spacing: 6) {
+                StateChip(title: "充电", active: info?.chargingMosEnabled ?? false)
+                StateChip(title: "放电", active: info?.dischargingMosEnabled ?? false)
+                StateChip(title: "预充", active: info?.prechargingEnabled ?? false, activeColor: Theme.warning)
+                StateChip(title: "均衡", active: info?.balancingEnabled ?? false, activeColor: Theme.accent)
+                StateChip(title: "加热", active: info?.heatingEnabled ?? false, activeColor: Theme.danger)
+            }
+        }
+    }
+
+    // MARK: - 温度
+
+    private var temperatureCard: some View {
+        CardBox("温度", trailing: hottestText) {
+            LazyVGrid(columns: threeColumns, spacing: 8) {
+                MetricCell(
+                    title: "MOS",
+                    value: tempText(info?.mosTemperature),
+                    color: Theme.temperature(info?.mosTemperature)
+                )
+                MetricCell(title: "T1", value: tempText(info?.temp1), color: Theme.temperature(info?.temp1))
+                MetricCell(title: "T2", value: tempText(info?.temp2), color: Theme.temperature(info?.temp2))
+                MetricCell(title: "T3", value: tempText(info?.temp3), color: Theme.temperature(info?.temp3))
+                MetricCell(title: "T4", value: tempText(info?.temp4), color: Theme.temperature(info?.temp4))
+                MetricCell(title: "T5", value: tempText(info?.temp5), color: Theme.temperature(info?.temp5))
+            }
+        }
+    }
+
+    // MARK: - 储能统计
+
+    private var storageCard: some View {
+        CardBox("充放电统计", trailing: "实时积分") {
+            LazyVGrid(columns: twoColumns, spacing: 8) {
+                MetricCell(title: "本次充入", value: kwh(state.sessionChargedKwh))
+                MetricCell(title: "本次放出", value: kwh(state.sessionDischargedKwh))
+                MetricCell(
+                    title: "本次净充",
+                    value: signedKwh(state.sessionNetKwh),
+                    color: state.sessionNetKwh >= 0 ? Theme.success : Theme.warning
+                )
+                MetricCell(
+                    title: "充电功率",
+                    value: state.chargePowerKw > 0.005
+                        ? JKFormat.number(state.chargePowerKw, digits: 2) + " kW"
+                        : (state.dischargePowerKw > 0.005 ? "-" + JKFormat.number(state.dischargePowerKw, digits: 2) + " kW" : "0.00 kW"),
+                    color: state.chargePowerKw > 0.005 ? Theme.success : Theme.secondaryLabel
+                )
+                MetricCell(title: "预计充满", value: duration(state.minutesToFull))
+                MetricCell(title: "预计放空", value: duration(state.minutesToEmpty))
+                MetricCell(title: "累计充入", value: kwh(state.totalChargedKwh))
+                MetricCell(title: "累计放出", value: kwh(state.totalDischargedKwh))
+            }
+        }
+    }
+
     // MARK: - 告警
 
     private var alarmCard: some View {
         let alarms = info?.alarmLabels ?? []
-        return CardBox("告警详情") {
+        let trailingText: String? = alarms.isEmpty ? nil : "\(alarms.count) 项"
+        return CardBox("告警详情", trailing: trailingText) {
             if alarms.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(Theme.success)
-                    Text(info == nil ? "暂无数据" : "无")
+                    Text(info == nil ? "暂无数据" : "无告警")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondaryLabel)
                 }
@@ -302,7 +336,7 @@ struct HomeView: View {
                 MetricCell(
                     title: "压差",
                     value: info.map { JKFormat.number($0.deltaCellVoltage * 1000, digits: 0) + " mV" } ?? "--",
-                    color: deltaColor
+                    color: Theme.deltaColor(info?.deltaCellVoltage ?? 0)
                 )
                 MetricCell(
                     title: "均衡电流",
@@ -313,97 +347,65 @@ struct HomeView: View {
                     value: info.map { JKFormat.number($0.avgCellVoltage, digits: 3) + " V" } ?? "--"
                 )
                 MetricCell(
-                    title: "功率 MOS 温度",
-                    value: info.map { JKFormat.temperature($0.mosTemperature) + " ℃" } ?? "--",
-                    color: tempColor(info?.mosTemperature)
+                    title: "最高单体",
+                    value: info.map { JKFormat.number($0.maxCellVoltage, digits: 3) + " V" } ?? "--",
+                    color: Theme.danger
                 )
-                MetricCell(title: "电池温度 T1/T2", value: tempPair(info?.temp1, info?.temp2))
-                MetricCell(title: "温度 T3/T4", value: tempPair(info?.temp3, info?.temp4))
-                MetricCell(title: "循环次数", value: info.map { "\($0.cycleCount)" } ?? "--")
+                MetricCell(
+                    title: "最低单体",
+                    value: info.map { JKFormat.number($0.minCellVoltage, digits: 3) + " V" } ?? "--",
+                    color: Theme.accentAlt
+                )
+                MetricCell(
+                    title: "电芯温度均值",
+                    value: info?.averageTemperature.map { JKFormat.temperature($0) + " ℃" } ?? "--"
+                )
+                MetricCell(title: "电芯数量", value: info.map { "\($0.enabledCellCount) 串" } ?? "--")
+                MetricCell(title: "电池类型", value: info?.chemistryLabel ?? "--")
+                MetricCell(
+                    title: "剩余容量",
+                    value: "\(capacityText) Ah"
+                )
                 MetricCell(
                     title: "满充容量",
                     value: info.map { JKFormat.number($0.fullChargeCapacityAh, digits: 1) + " Ah" } ?? "--"
                 )
-                MetricCell(title: "剩余容量", value: "\(capacityText) Ah")
+                MetricCell(title: "总容量", value: "\(fullEnergyText) kWh")
+                MetricCell(
+                    title: "剩余能量",
+                    value: info.map { JKFormat.number($0.remainingEnergyKwh, digits: 2) + " kWh" } ?? "--"
+                )
+                MetricCell(
+                    title: "循环次数",
+                    value: info.map { "\($0.cycleCount) 次" } ?? "--"
+                )
+                MetricCell(
+                    title: "累计循环容量",
+                    value: info.map { JKFormat.number($0.totalCycleCapacityAh, digits: 0) + " Ah" } ?? "--"
+                )
                 MetricCell(
                     title: "SOH 健康度",
                     value: info.map { "\($0.soh) %" } ?? "--",
-                    color: sohColor
-                )
-                MetricCell(title: "电池类型", value: info?.chemistryLabel ?? "--")
-                MetricCell(title: "总容量 kWh", value: "\(fullEnergyText) kWh")
-                MetricCell(
-                    title: "充电 MOS",
-                    value: onOff(info?.chargingMosEnabled),
-                    color: mosColor(info?.chargingMosEnabled)
-                )
-                MetricCell(
-                    title: "放电 MOS",
-                    value: onOff(info?.dischargingMosEnabled),
-                    color: mosColor(info?.dischargingMosEnabled)
-                )
-                MetricCell(
-                    title: "预充",
-                    value: onOff(info?.prechargingEnabled),
-                    color: mosColor(info?.prechargingEnabled)
-                )
-                MetricCell(
-                    title: "均衡 MOS",
-                    value: onOff(info?.balancingEnabled),
-                    color: mosColor(info?.balancingEnabled)
-                )
-                MetricCell(
-                    title: "加热",
-                    value: onOff(info?.heatingEnabled),
-                    color: mosColor(info?.heatingEnabled)
-                )
-                MetricCell(
-                    title: "应急时间",
-                    value: info.map { "\($0.emergencyCountdownSeconds) s" } ?? "--"
-                )
-                MetricCell(
-                    title: "充电阶段 ID",
-                    value: info.map { "\($0.chargeStatusId)" } ?? "--"
+                    color: Theme.sohColor(info?.soh ?? 100)
                 )
                 MetricCell(
                     title: "运行时间",
                     value: info.map { JKFormat.runtime($0.totalRuntimeSeconds) } ?? "--"
                 )
+                MetricCell(
+                    title: "充电阶段",
+                    value: info.map { "\($0.chargeStatusId)" } ?? "--"
+                )
+                MetricCell(
+                    title: "应急倒计时",
+                    value: info.map { "\($0.emergencyCountdownSeconds) s" } ?? "--"
+                )
+                MetricCell(
+                    title: "本次净充安时",
+                    value: info.map { _ in JKFormat.number(state.sessionNetAh, digits: 2) + " Ah" } ?? "--"
+                )
                 MetricCell(title: "告警掩码", value: maskText)
-                MetricCell(
-                    title: "电芯数量",
-                    value: info.map { "\($0.enabledCellCount) 串" } ?? "--"
-                )
             }
-        }
-    }
-
-    // MARK: - 能效
-
-    private var energyCard: some View {
-        CardBox("能效估算") {
-            LazyVGrid(columns: twoColumns, spacing: 8) {
-                MetricCell(title: "本次里程", value: "\(JKFormat.number(state.tripDistanceKm, digits: 2)) km")
-                MetricCell(title: "本次净耗电", value: "\(JKFormat.number(state.tripNetAh, digits: 2)) Ah")
-                MetricCell(title: "本次耗能", value: "\(JKFormat.number(state.tripNetKwh, digits: 3)) kWh")
-                MetricCell(title: "百公里能耗", value: whPerKmText)
-                MetricCell(
-                    title: "本次能效",
-                    value: state.tripKmPerAh.map { JKFormat.number($0, digits: 2) + " km/Ah" } ?? "--"
-                )
-                MetricCell(
-                    title: "预计里程",
-                    value: state.estimatedRangeKm.map { JKFormat.number($0, digits: 1) + " km" } ?? "--"
-                )
-                MetricCell(title: "TOTAL 里程", value: "\(JKFormat.number(state.totalDistanceKm, digits: 1)) km")
-                MetricCell(
-                    title: "TOTAL 能效",
-                    value: state.totalKmPerAh.map { JKFormat.number($0, digits: 2) + " km/Ah" } ?? "--"
-                )
-            }
-            Text("GPS 速度：\(model.location.speedKmh.map { JKFormat.number($0, digits: 1) + " km/h" } ?? "--") · \(model.location.signal.rawValue)")
-                .font(.caption2)
-                .foregroundStyle(Theme.secondaryLabel)
         }
     }
 
@@ -418,25 +420,32 @@ struct HomeView: View {
         info.map { JKFormat.number($0.capacityRemainingAh, digits: 1) } ?? "--"
     }
 
+    private var fullAhText: String {
+        info.map { JKFormat.number($0.fullChargeCapacityAh, digits: 1) + " Ah" } ?? "--"
+    }
+
     private var fullEnergyText: String {
         guard let info, info.totalVoltage > 1 else { return "--" }
         return JKFormat.number(info.fullChargeEnergyKwh, digits: 2)
     }
 
-    private var whPerKmText: String {
-        state.whPerKm.map { JKFormat.number($0, digits: 1) + " Wh/km" } ?? "-- Wh/km"
+    private var chargeStateText: String {
+        guard let info else { return "未连接" }
+        if info.charging { return "充电中 · 输入" }
+        if info.discharging { return "放电中 · 输出" }
+        return "静置"
+    }
+
+    private var stateColor: Color {
+        guard let info else { return Theme.secondaryLabel }
+        if info.charging { return Theme.success }
+        if info.discharging { return Theme.warning }
+        return Theme.label
     }
 
     private var maskText: String {
         guard let info else { return "--" }
         return String(format: "0x%08X", info.errorsMask)
-    }
-
-    private var deltaColor: Color {
-        guard let info else { return Theme.secondaryLabel }
-        if info.deltaCellVoltage >= 0.08 { return Theme.danger }
-        if info.deltaCellVoltage >= 0.04 { return Theme.warning }
-        return Theme.secondaryLabel
     }
 
     private var deltaSummary: String {
@@ -450,33 +459,34 @@ struct HomeView: View {
         return "压差 \(millivolts) mV · 偏离 \(deviated) 只"
     }
 
-    private var sohColor: Color {
-        guard let info else { return Theme.label }
-        if info.soh < 70 { return Theme.danger }
-        if info.soh < 85 { return Theme.warning }
-        return Theme.success
+    private var hottestText: String {
+        guard let info, let hottest = info.hottestTemperature else { return "--" }
+        return "最高 \(JKFormat.temperature(hottest)) ℃"
     }
 
-    private func tempPair(_ first: Double?, _ second: Double?) -> String {
-        let left = first.flatMap { $0 > -100 ? JKFormat.temperature($0) : nil } ?? "-"
-        let right = second.flatMap { $0 > -100 ? JKFormat.temperature($0) : nil } ?? "-"
-        return "\(left) / \(right) ℃"
+    private func tempText(_ value: Double?) -> String {
+        guard let value, value > -100 else { return "-- ℃" }
+        return JKFormat.temperature(value) + " ℃"
     }
 
-    private func tempColor(_ value: Double?) -> Color {
-        guard let value, value > -100 else { return Theme.label }
-        if value >= 75 { return Theme.danger }
-        if value >= 60 { return Theme.warning }
-        return Theme.label
+    private func kwh(_ value: Double) -> String {
+        guard value.isFinite else { return "-- kWh" }
+        return JKFormat.number(value, digits: 3) + " kWh"
     }
 
-    private func onOff(_ value: Bool?) -> String {
-        guard let value else { return "--" }
-        return value ? "开" : "关"
+    private func signedKwh(_ value: Double) -> String {
+        guard value.isFinite else { return "-- kWh" }
+        let sign = value >= 0 ? "+" : "-"
+        return sign + JKFormat.number(abs(value), digits: 3) + " kWh"
     }
 
-    private func mosColor(_ value: Bool?) -> Color {
-        guard let value else { return Theme.secondaryLabel }
-        return value ? Theme.success : Theme.secondaryLabel
+    private func duration(_ minutes: Double?) -> String {
+        guard let minutes, minutes.isFinite, minutes > 0, minutes < 60 * 24 * 30 else { return "--" }
+        let total = Int(minutes.rounded())
+        let hours = total / 60
+        let mins = total % 60
+        if hours >= 24 { return "\(hours / 24) 天 \(hours % 24) 时" }
+        if hours > 0 { return "\(hours) 时 \(mins) 分" }
+        return "\(mins) 分"
     }
 }
