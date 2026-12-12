@@ -56,13 +56,13 @@ extension Array where Element == UInt8 {
 
     func jkCString(_ start: Int, _ length: Int) -> String {
         guard start >= 0, start < count else { return "" }
-        let end = min(start + length, count)
+        let end = Swift.min(start + length, count)
         var bytes = Array(self[start..<end])
         if let zero = bytes.firstIndex(of: 0) {
             bytes = Array(bytes[0..<zero])
         }
         let text = String(bytes: bytes, encoding: .utf8) ?? ""
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
     }
 }
 
@@ -144,7 +144,7 @@ enum JKProtocol {
     static func checksum(_ bytes: [UInt8], length: Int) -> UInt8 {
         var sum: UInt8 = 0
         var index = 0
-        let limit = min(length, bytes.count)
+        let limit = Swift.min(length, bytes.count)
         while index < limit {
             sum = sum &+ bytes[index]
             index += 1

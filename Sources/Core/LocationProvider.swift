@@ -81,7 +81,7 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        if (error as? CLError) == .denied {
+        if (error as? CLError)?.code == .denied {
             signal = .denied
         }
     }
