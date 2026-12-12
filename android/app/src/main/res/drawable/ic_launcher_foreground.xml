@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 电池外形 -->
+    <path
+        android:fillColor="#1F3C63"
+        android:pathData="M26,42 h50 a8,8 0 0 1 8,8 v8 a8,8 0 0 1 -8,8 h-50 a8,8 0 0 1 -8,-8 v-8 a8,8 0 0 1 8,-8 z" />
+    <!-- 四节电芯 -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M24,48 h10 v12 h-10 z" />
+    <path
+        android:fillColor="#3BB8C4"
+        android:pathData="M37,48 h10 v12 h-10 z" />
+    <path
+        android:fillColor="#41C9A6"
+        android:pathData="M50,48 h10 v12 h-10 z" />
+    <path
+        android:fillColor="#4ECDC4"
+        android:pathData="M63,48 h10 v12 h-10 z" />
+    <!-- 闪电 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M57,30 L46,58 L54,58 L49,80 L66,50 L57,50 Z" />
+</vector>
