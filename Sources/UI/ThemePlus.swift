@@ -236,12 +236,17 @@ struct MetricDetailSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    private var stats: (min: Double, max: Double, avg: Double) {
-        guard !values.isEmpty else { return (0, 0, 0) }
-        let low = values.min() ?? 0
-        let high = values.max() ?? 0
-        let sum = values.reduce(0, +)
-        return (low, high, sum / Double(values.count))
+    private var lowValue: Double {
+        values.min() ?? 0
+    }
+
+    private var highValue: Double {
+        values.max() ?? 0
+    }
+
+    private var avgValue: Double {
+        guard !values.isEmpty else { return 0 }
+        return values.reduce(0, +) / Double(values.count)
     }
 
     var body: some View {
@@ -268,9 +273,9 @@ struct MetricDetailSheet: View {
 
                     CardBox("区间统计") {
                         HStack(spacing: 0) {
-                            StatPill(title: "最小", value: JKFormat.number(stats.min, digits: digits) + " " + unit, color: Theme.accentAlt)
-                            StatPill(title: "平均", value: JKFormat.number(stats.avg, digits: digits) + " " + unit)
-                            StatPill(title: "最大", value: JKFormat.number(stats.max, digits: digits) + " " + unit, color: Theme.danger)
+                            StatPill(title: "最小", value: JKFormat.number(lowValue, digits: digits) + " " + unit, color: Theme.accentAlt)
+                            StatPill(title: "平均", value: JKFormat.number(avgValue, digits: digits) + " " + unit)
+                            StatPill(title: "最大", value: JKFormat.number(highValue, digits: digits) + " " + unit, color: Theme.danger)
                         }
                     }
 
@@ -301,15 +306,20 @@ struct MetricDetailSheet: View {
 
 // MARK: - 电芯详情弹层
 
+struct CellRow: Identifiable {
+    let id: Int
+    let voltage: Double
+}
+
 struct CellDetailSheet: View {
     let info: JKCellInfo?
     @Environment(\.dismiss) private var dismiss
 
-    private var cells: [(index: Int, voltage: Double)] {
+    private var rows: [CellRow] {
         guard let info else { return [] }
-        var result: [(index: Int, voltage: Double)] = []
+        var result: [CellRow] = []
         for index in info.enabledCellIndices where index < info.cellVoltages.count {
-            result.append((index + 1, info.cellVoltages[index]))
+            result.append(CellRow(id: index + 1, voltage: info.cellVoltages[index]))
         }
         return result
     }
@@ -319,22 +329,22 @@ struct CellDetailSheet: View {
             ScrollView {
                 VStack(spacing: 12) {
                     CardBox("电池串明细", trailing: info.map { "\($0.enabledCellCount) 串" }) {
-                        if cells.isEmpty {
+                        if rows.isEmpty {
                             Text("暂无电芯数据")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.secondaryLabel)
                         } else {
-                            ForEach(cells, id: \.index) { cell in
+                            ForEach(rows) { row in
                                 HStack(spacing: 10) {
-                                    Text("#\(cell.index)")
+                                    Text("#\(row.id)")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(Theme.secondaryLabel)
                                         .frame(width: 30, alignment: .leading)
-                                    Text(JKFormat.number(cell.voltage, digits: 3) + " V")
+                                    Text(JKFormat.number(row.voltage, digits: 3) + " V")
                                         .font(.system(size: 13, weight: .medium, design: .rounded))
                                         .foregroundStyle(Theme.label)
                                     Spacer(minLength: 4)
-                                    deviationBar(cell.voltage)
+                                    deviationBar(row.voltage)
                                 }
                                 .padding(.vertical, 2)
                             }
@@ -374,7 +384,7 @@ struct CellDetailSheet: View {
         let base = info?.avgCellVoltage ?? voltage
         let diff = (voltage - base) * 1000
         let clamped = min(abs(diff) / 60, 1)
-        return ZStack(alignment: .center) {
+        return ZStack {
             Capsule()
                 .fill(Theme.track.opacity(0.5))
                 .frame(width: 90, height: 6)
