@@ -1,0 +1,11 @@
+build/
+out/
+DerivedData/
+*.xcodeproj
+*.xcworkspace
+Info.plist
+build.log
+build-error.txt
+.DS_Store
+xcuserdata/
+*.ipa
