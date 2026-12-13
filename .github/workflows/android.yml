@@ -27,6 +27,31 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Prepare launcher icon
+        run: |
+          set -euo pipefail
+          RES=android/app/src/main/res
+          TMP=$(mktemp -d)
+          IMG=$TMP/icon.png
+          curl -sSL --retry 3 "https://aka.doubaocdn.com/s/7bQ029ydVV" -o "$IMG"
+          test -s "$IMG"
+          if command -v magick >/dev/null 2>&1; then M=magick; else M=convert; fi
+          echo "using image tool: $M"
+          gen() {
+            d=$1; s=$2; half=$((s/2))
+            mkdir -p "$RES/$d"
+            "$M" "$IMG" -resize "${s}x${s}" -background none -gravity center -extent "${s}x${s}" "$RES/$d/ic_launcher.png"
+            "$M" "$RES/$d/ic_launcher.png" -alpha set \( +clone -alpha extract -draw "fill black polygon 0,0 0,$s $s,0 fill white circle $half,$half $half,0" \) -alpha off -compose CopyOpacity -composite "$RES/$d/ic_launcher_round.png"
+          }
+          gen mipmap-mdpi 48
+          gen mipmap-hdpi 72
+          gen mipmap-xhdpi 96
+          gen mipmap-xxhdpi 144
+          gen mipmap-xxxhdpi 192
+          mkdir -p "$RES/mipmap-xxxhdpi"
+          "$M" "$IMG" -resize 288x288 -background none -gravity center -extent 432x432 "$RES/mipmap-xxxhdpi/ic_launcher_fg.png"
+          ls -l "$RES"/mipmap-mdpi "$RES"/mipmap-xxxhdpi
+
       - name: Assemble debug APK
         working-directory: android
         run: |
