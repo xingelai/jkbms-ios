@@ -11,8 +11,8 @@ android {
         applicationId = "com.yiming.jkbms"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.3.1"
+        versionCode = 10
+        versionName = "2.3.2"
     }
 
     buildFeatures {
