@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun SettingsScreen(ble: BleManager) {
-    var rate by remember { mutableStateOf(500L) }
+    var rate by remember { mutableStateOf(400L) }
 
     Column(
         modifier = Modifier
@@ -41,19 +41,12 @@ fun SettingsScreen(ble: BleManager) {
 
         JkCard("采集频率") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                RateButton(
-                    label = "500 ms",
-                    selected = rate == 500L,
-                    modifier = Modifier.weight(1f)
-                ) { rate = 500L; ble.setPollInterval(500L) }
-                RateButton(
-                    label = "1000 ms",
-                    selected = rate == 1000L,
-                    modifier = Modifier.weight(1f)
-                ) { rate = 1000L; ble.setPollInterval(1000L) }
+                RateButton("250 ms", rate == 250L, Modifier.weight(1f)) { rate = 250L; ble.setPollInterval(250L) }
+                RateButton("400 ms", rate == 400L, Modifier.weight(1f)) { rate = 400L; ble.setPollInterval(400L) }
+                RateButton("1000 ms", rate == 1000L, Modifier.weight(1f)) { rate = 1000L; ble.setPollInterval(1000L) }
             }
             Text(
-                "0x92 无响应写入，默认 500 ms；信道拥挤时可降到 1000 ms。",
+                "默认 400 ms；如果帧率还是低，先试 250 ms，信道拥挤则回 1000 ms。",
                 fontSize = 10.sp,
                 color = Jk.sub
             )
@@ -62,16 +55,16 @@ fun SettingsScreen(ble: BleManager) {
         JkCard("当前版本") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("极空储能 Android", fontSize = 13.sp, color = Jk.label)
-                Text("2.0.0", fontSize = 13.sp, color = Jk.accentAlt, fontWeight = FontWeight.SemiBold)
+                Text("2.0.3", fontSize = 13.sp, color = Jk.accentAlt, fontWeight = FontWeight.SemiBold)
             }
             Text("协议：FFE0 / FFE1 · 300 字节帧 · sum8 校验", fontSize = 10.sp, color = Jk.sub)
-            Text("命令：0x92 电芯 / 0x97 设备信息（密码仅客户端比对）", fontSize = 10.sp, color = Jk.sub)
+            Text("命令：0x96 / 0x92 电芯，0x97 设备信息", fontSize = 10.sp, color = Jk.sub)
         }
 
         JkCard("说明") {
             Text(
                 "本 App 只读监控，不下发任何写入型指令；电芯帧字段偏移按 JK-BMS 通用协议解析。" +
-                    "若一直显示 -- 或帧率长期 0.0，请到“蓝牙”页确认已连村且电芯帧在增长。",
+                    "若一直显示 -- 或帧率长期 0.0，请到“蓝牙”页看 0x02 计数是否在增长。",
                 fontSize = 10.sp,
                 color = Jk.sub
             )

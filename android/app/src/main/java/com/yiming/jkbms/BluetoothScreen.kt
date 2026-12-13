@@ -49,6 +49,10 @@ fun BluetoothScreen(ble: BleManager) {
                 Box(modifier = Modifier.weight(1f)) { MetricCell("其它帧", ble.otherFrames.toString()) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.weight(1f)) { MetricCell("0x01 / 0x02", ble.f01.toString() + " / " + ble.f02.toString()) }
+                Box(modifier = Modifier.weight(1f)) { MetricCell("0x03", ble.f03.toString()) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1f)) { MetricCell("已发请求", ble.txCount.toString()) }
                 Box(modifier = Modifier.weight(1f)) { MetricCell("校验失败", ble.badChecksum.toString(), if (ble.badChecksum > 0) Jk.warning else Jk.label) }
             }
@@ -64,7 +68,8 @@ fun BluetoothScreen(ble: BleManager) {
                 Box(modifier = Modifier.weight(1f)) { MetricCell("写入", ble.writeText) }
                 Box(modifier = Modifier.weight(1f)) { MetricCell("回调次数", ble.callbackCount.toString()) }
             }
-            Text("重建 " + ble.rebuildCount + " 次 · 无回包 " + ble.timeoutCount + " 次", fontSize = 10.sp, color = Jk.sub)
+            Text("重建 " + ble.rebuildCount + " 次 · 无回包 " + ble.timeoutCount + " 次 · " + ble.passiveText, fontSize = 10.sp, color = Jk.sub)
+            Text("帧头 " + ble.lastFrameHead, fontSize = 9.sp, color = Jk.accentAlt)
             Text("首包 " + ble.firstRxHex, fontSize = 9.sp, color = Jk.sub)
             Text("发送 " + ble.lastTxHex, fontSize = 9.sp, color = Jk.sub)
             Text("接收 " + ble.lastRxHex, fontSize = 9.sp, color = if (ble.lastRxHex == "--") Jk.sub else Jk.accentAlt)
@@ -92,7 +97,7 @@ fun BluetoothScreen(ble: BleManager) {
                 shape = RoundedCornerShape(12.dp)
             ) { Text("重新订阅（不重连）", fontSize = 13.sp) }
             Text(
-                "先发 0x97 叫醒链路，然后 0x96 / 0x92 交替轮询；哪一个收到 0x02 就锁定哪一个。收到字节但没有合法帧请看“校验失败”。",
+                "订阅成功后先静默监听 3 秒：若设备自己推送电芯帧就不发请求；没有则 0x96 / 0x92 交替轮询并锁定。",
                 fontSize = 10.sp,
                 color = Jk.sub
             )
