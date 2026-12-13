@@ -30,15 +30,6 @@ jobs:
           echo "/opt/gradle-8.5/bin" >> "$GITHUB_PATH"
           /opt/gradle-8.5/bin/gradle --version
 
-      - name: Apply launcher icon
-        run: |
-          set -e
-          RES=android/app/src/main/res
-          mkdir -p "$RES/mipmap-xxxhdpi"
-          base64 -d android/app/icon/ic_launcher.jpg.b64 > "$RES/mipmap-xxxhdpi/ic_launcher.jpg"
-          base64 -d android/app/icon/ic_launcher_bg.jpg.b64 > "$RES/mipmap-xxxhdpi/ic_launcher_bg.jpg"
-          ls -l "$RES/mipmap-xxxhdpi"
-
       - name: Assemble debug APK
         working-directory: android
         run: |
@@ -79,7 +70,6 @@ jobs:
           LOG=android/gradle-build.log
           if [ ! -f "$LOG" ]; then
             echo "step=before-gradle" > "$LOG"
-            echo "no gradle log captured" >> "$LOG"
           fi
           git config user.name "ci-bot"
           git config user.email "ci-bot@users.noreply.github.com"
