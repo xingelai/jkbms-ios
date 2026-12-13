@@ -1,5 +1,12 @@
 package com.yiming.jkbms
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +38,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -285,33 +295,158 @@ private fun KeyValue(title: String, value: String, unit: String, color: Color) {
 private fun FlowCard(info: CellInfo?) {
     val charging = info?.charging == true
     val discharging = info?.discharging == true
-    JkCard(title = "能量流", trailing = flowCaption(info), accent = stateColor(info)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (charging) "输入" else "储能", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (charging) Jk.success else Jk.accentAlt)
-                Text("板端", fontSize = 9.sp, color = Jk.sub)
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FlowStripes(
-                    active = charging || discharging,
-                    reverse = discharging,
-                    color = stateColor(info),
-                    modifier = Modifier.fillMaxWidth().height(16.dp)
-                )
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (info == null) "--" else Proto.fmt(abs(info.power), 0),
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = stateColor(info)
-                    )
-                    Text("W", fontSize = 11.sp, color = Jk.sub, modifier = Modifier.padding(bottom = 4.dp))
-                }
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text((info?.soc ?: 0).toString() + "%", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Jk.socColor(info?.soc ?: 0))
+    val soc = info?.soc ?: 0
+    val amps = abs(info?.current ?: 0.0)
+    val watts = abs(info?.power ?: 0.0)
+    val intensity = (amps / 120.0).toFloat().coerceIn(0f, 1f)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        EnergyFlowCard(
+            title = "充电回路",
+            route = "MPPT → 电池",
+            batteryText = soc.toString() + "%",
+            batteryColor = Jk.socColor(soc),
+            nodeLabel = "MPPT",
+            nodeSub = "光伏输入",
+            reverse = true,
+            active = charging,
+            color = Jk.success,
+            amps = if (charging) amps else 0.0,
+            watts = if (charging) watts else 0.0,
+            intensity = if (charging) intensity else 0f
+        )
+        EnergyFlowCard(
+            title = "放电回路",
+            route = "电池 → 逆变器",
+            batteryText = soc.toString() + "%",
+            batteryColor = Jk.socColor(soc),
+            nodeLabel = "逆变器",
+            nodeSub = "负载输出",
+            reverse = false,
+            active = discharging,
+            color = Jk.gold,
+            amps = if (discharging) amps else 0.0,
+            watts = if (discharging) watts else 0.0,
+            intensity = if (discharging) intensity else 0f
+        )
+    }
+}
+
+@Composable
+private fun EnergyFlowCard(
+    title: String,
+    route: String,
+    batteryText: String,
+    batteryColor: Color,
+    nodeLabel: String,
+    nodeSub: String,
+    reverse: Boolean,
+    active: Boolean,
+    color: Color,
+    amps: Double,
+    watts: Double,
+    intensity: Float
+) {
+    val ink = if (active) color else Jk.sub
+    JkCard(title = title, trailing = if (active) route else "待机", accent = ink) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.width(54.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(batteryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = batteryColor)
                 Text("电池", fontSize = 9.sp, color = Jk.sub)
             }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                EnergyStream(
+                    active = active,
+                    reverse = reverse,
+                    color = ink,
+                    intensity = intensity,
+                    modifier = Modifier.fillMaxWidth().height(14.dp)
+                )
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = if (active) Proto.fmt(amps, 2) else "0.00",
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ink
+                    )
+                    Text("A", fontSize = 10.sp, color = Jk.sub, modifier = Modifier.padding(bottom = 3.dp))
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (active) Proto.fmt(watts, 0) + " W" else "--",
+                        fontSize = 10.sp,
+                        color = Jk.sub
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.width(54.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(nodeLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (active) Jk.label else Jk.sub)
+                Text(nodeSub, fontSize = 9.sp, color = Jk.sub)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnergyStream(
+    active: Boolean,
+    reverse: Boolean,
+    color: Color,
+    intensity: Float,
+    modifier: Modifier = Modifier
+) {
+    val k = intensity.coerceIn(0f, 1f)
+    val transition = rememberInfiniteTransition(label = "stream")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+        label = "streamPhase"
+    )
+
+    Canvas(modifier = modifier) {
+        val gap = 17f
+        val y = size.height / 2f
+        val alpha = if (!active) 0.14f else 0.40f + 0.60f * k
+        val travel = if (active) gap * (0.5f + 4.5f * k) else 0f
+        val offset = phase * travel
+        val arm = 3.6f + 2.0f * k
+        val strokeWidth = 1.6f + 1.4f * k
+
+        var x = if (reverse) size.width + gap - offset else -gap + offset
+        var steps = 0
+        while (steps < 120) {
+            steps += 1
+            if (x > size.width + gap || x < -gap * 2f) break
+            val t = (x / size.width).coerceIn(0f, 1f)
+            val fade = 0.30f + 0.70f * t
+            val arrow = Path()
+            if (reverse) {
+                arrow.moveTo(x, y - arm)
+                arrow.lineTo(x - arm, y)
+                arrow.lineTo(x, y + arm)
+            } else {
+                arrow.moveTo(x, y - arm)
+                arrow.lineTo(x + arm, y)
+                arrow.lineTo(x, y + arm)
+            }
+            drawPath(
+                path = arrow,
+                color = color.copy(alpha = (alpha * fade).coerceIn(0f, 1f)),
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+            )
+            x += if (reverse) -gap else gap
         }
     }
 }
@@ -507,14 +642,5 @@ private fun chargeText(info: CellInfo?): String {
         info.charging -> "充电中 · 能量输入"
         info.discharging -> "放电中 · 能量输出"
         else -> "静置待机"
-    }
-}
-
-private fun flowCaption(info: CellInfo?): String {
-    if (info == null) return "--"
-    return when {
-        info.charging -> "充入 " + Proto.fmt(info.current, 2) + " A"
-        info.discharging -> "放出 " + Proto.fmt(abs(info.current), 2) + " A"
-        else -> "静置"
     }
 }
