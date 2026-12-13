@@ -1,0 +1,2 @@
+step=before-gradle
+no gradle log captured
