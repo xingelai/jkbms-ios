@@ -48,6 +48,7 @@ class BleManager(private val context: Context) {
     var charProps by mutableStateOf("--")
     var rebuildCount by mutableStateOf(0)
     var callbackCount by mutableStateOf(0)
+    var comboText by mutableStateOf("WNR + Notify")
 
     private val handler = Handler(Looper.getMainLooper())
     private var counter = 0
@@ -57,20 +58,36 @@ class BleManager(private val context: Context) {
     private var lastSendAt = 0L
     private var lastFrameAt = 0L
     private var lastCellAt = 0L
-    private var streamStartAt = 0L
+    private var attemptStartAt = 0L
     private val frameTimes = ArrayList<Long>()
     private var pollInterval = 500L
 
     private var preferNoResponse = true
     private var indicateMode = false
     private var subscribed = false
-    private var handshakes = 0
+    private var attempt = 0
+    private var discoveryRetry = 0
 
     private val manager: BluetoothManager =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
 
     private val adapter get() = manager.adapter
     private val scanner get() = adapter.bluetoothLeScanner
+
+    private val discoveryGuard = object : Runnable {
+        override fun run() {
+            if (charProps != "--" || gatt == null) return
+            if (discoveryRetry == 0) {
+                discoveryRetry += 1
+                status = "服务发现超时，正在重试…"
+                try { gatt?.discoverServices() } catch (e: Exception) { }
+                handler.postDelayed(this, 6000)
+            } else {
+                phase = BlePhase.Failed
+                status = "服务发现失败，请断开后重连"
+            }
+        }
+    }
 
     private val scanCallback = object : ScanCallback() {
         @SuppressLint("MissingPermission")
@@ -123,6 +140,8 @@ class BleManager(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun connect(item: DeviceItem) {
         stopScan()
+        stopPolling()
+        handler.removeCallbacks(discoveryGuard)
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -130,7 +149,8 @@ class BleManager(private val context: Context) {
         gatt = null
         writeChar = null
         subscribed = false
-        handshakes = 0
+        attempt = 0
+        discoveryRetry = 0
         rebuildCount = 0
         cellFrames = 0
         otherFrames = 0
@@ -142,7 +162,7 @@ class BleManager(private val context: Context) {
         buffer = ByteArray(0)
         frameTimes.clear()
         lastFrameAt = 0L
-        streamStartAt = System.currentTimeMillis()
+        attemptStartAt = System.currentTimeMillis()
         lastFrameType = "--"
         lastRxHex = "--"
         lastTxHex = "--"
@@ -151,6 +171,7 @@ class BleManager(private val context: Context) {
         charProps = "--"
         preferNoResponse = true
         indicateMode = false
+        comboText = "WNR + Notify"
 
         val device = adapter.getRemoteDevice(item.id)
         deviceName = item.name
@@ -162,6 +183,7 @@ class BleManager(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun disconnect() {
         stopPolling()
+        handler.removeCallbacks(discoveryGuard)
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -179,12 +201,17 @@ class BleManager(private val context: Context) {
         override fun onConnectionStateChange(g: BluetoothGatt, statusCode: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && statusCode == BluetoothGatt.GATT_SUCCESS) {
                 phase = BlePhase.Connecting
-                status = "已连接，正在协商 MTU…"
-                try { g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) } catch (e: Exception) { }
-                try { g.requestMtu(185) } catch (e: Exception) { }
-                g.discoverServices()
+                status = "已连接，发现服务…"
+                handler.removeCallbacks(discoveryGuard)
+                handler.postDelayed({
+                    try { g.discoverServices() } catch (e: Exception) {
+                        status = "服务发现异常：" + e.message
+                    }
+                }, 300)
+                handler.postDelayed(discoveryGuard, 6500)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 stopPolling()
+                handler.removeCallbacks(discoveryGuard)
                 subscribed = false
                 phase = BlePhase.Idle
                 status = "连接已断开（status=" + statusCode + "）"
@@ -193,37 +220,25 @@ class BleManager(private val context: Context) {
             }
         }
 
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, statusCode: Int) {
-            status = "已连接，MTU " + mtu + "，正在订阅…"
-        }
-
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, statusCode: Int) {
+            handler.removeCallbacks(discoveryGuard)
             if (statusCode != BluetoothGatt.GATT_SUCCESS) {
                 phase = BlePhase.Failed
                 status = "服务发现失败：" + statusCode
                 return
             }
-            val service = g.getService(UUID.fromString(Proto.SERVICE))
-            val chars = service?.characteristics
-            val target = chars?.firstOrNull { it.uuid == UUID.fromString(Proto.CHAR) }
-                ?: chars?.firstOrNull()
+            val target = findTarget(g)
             if (target == null) {
                 phase = BlePhase.Failed
-                status = "未找到通信特征"
+                status = "未找到 FFE1 通信特征"
                 return
             }
             writeChar = target
             charProps = propertyText(target)
-            if ((target.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) == 0) {
-                preferNoResponse = false
-            }
-            if ((target.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0 &&
-                (target.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
-            ) {
-                indicateMode = true
-            }
-            startNotify(g, target)
+            applyProperties(target)
+            status = "已发现特征（" + charProps + "），正在订阅…"
+            handler.postDelayed({ startNotify(g, target) }, 150)
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, statusCode: Int) {
@@ -236,14 +251,23 @@ class BleManager(private val context: Context) {
             } else {
                 subscribeText = "CCCD 写入失败 " + statusCode
                 val c = writeChar
-                if (!indicateMode && c != null) {
+                if (c != null && !indicateMode) {
                     indicateMode = true
+                    comboText = comboName()
                     writeCccd(g, c)
                 } else {
                     phase = BlePhase.Failed
                     status = "订阅失败，请断开重连"
                 }
             }
+        }
+
+        override fun onCharacteristicWrite(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            statusCode: Int
+        ) {
+            writeText = if (statusCode == BluetoothGatt.GATT_SUCCESS) "写入完成 0" else "写入失败 " + statusCode
         }
 
         override fun onCharacteristicChanged(
@@ -262,9 +286,36 @@ class BleManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    private fun findTarget(g: BluetoothGatt): BluetoothGattCharacteristic? {
+        val service = g.getService(UUID.fromString(Proto.SERVICE))
+        service?.characteristics?.firstOrNull { it.uuid == UUID.fromString(Proto.CHAR) }?.let { return it }
+        for (s in g.services) {
+            for (c in s.characteristics) {
+                if (c.uuid == UUID.fromString(Proto.CHAR)) return c
+            }
+        }
+        val wanted = BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE
+        for (s in g.services) {
+            for (c in s.characteristics) {
+                if (c.properties and wanted != 0 &&
+                    (c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
+                ) return c
+            }
+        }
+        return null
+    }
+
+    private fun applyProperties(c: BluetoothGattCharacteristic) {
+        preferNoResponse = (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        indicateMode = (c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0 &&
+            (c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+        comboText = comboName()
+    }
+
+    @SuppressLint("MissingPermission")
     private fun startNotify(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
         val ok = try { g.setCharacteristicNotification(c, true) } catch (e: Exception) { false }
-        subscribeText = if (ok) "正在订阅…" else "本地订阅注册失败"
+        if (!ok) subscribeText = "本地订阅注册失败"
         writeCccd(g, c)
     }
 
@@ -272,7 +323,7 @@ class BleManager(private val context: Context) {
     private fun writeCccd(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
         val descriptor = c.getDescriptor(Proto.CCCD)
         if (descriptor == null) {
-            subscribeText = "无 CCCD，直接收包"
+            subscribeText = "无 CCCD"
             if (!subscribed) {
                 subscribed = true
                 beginStream()
@@ -284,6 +335,7 @@ class BleManager(private val context: Context) {
         } else {
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         }
+        subscribeText = if (indicateMode) "正在写入 Indicate…" else "正在写入 Notify…"
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 g.writeDescriptor(descriptor, value)
@@ -302,15 +354,22 @@ class BleManager(private val context: Context) {
         phase = BlePhase.Ready
         status = "已连通 · 等待数据"
         buffer = ByteArray(0)
-        streamStartAt = System.currentTimeMillis()
-        lastCellAt = streamStartAt
+        attemptStartAt = System.currentTimeMillis()
+        lastCellAt = attemptStartAt
         sendDeviceInfo()
         startPolling()
+        handler.postDelayed({ tryMtu() }, 400)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun tryMtu() {
+        val g = gatt ?: return
+        try { g.requestMtu(185) } catch (e: Exception) { }
     }
 
     private fun startPolling() {
         stopPolling()
-        handler.postDelayed(pollRunnable, 120)
+        handler.postDelayed(pollRunnable, 150)
     }
 
     private fun stopPolling() {
@@ -327,8 +386,7 @@ class BleManager(private val context: Context) {
     }
 
     private fun sendDeviceInfo() {
-        val g = gatt ?: return
-        val c = writeChar ?: return
+        if (gatt == null || writeChar == null) return
         val payload = Proto.makeCommand(Cmd.DEVICE, counter)
         counter = (counter + 1) and 0xFF
         if (writeBytes(payload)) {
@@ -347,19 +405,14 @@ class BleManager(private val context: Context) {
         lastSendAt = System.currentTimeMillis()
     }
 
-    @SuppressLint("MissingPermission")
     private fun writeBytes(payload: ByteArray): Boolean {
         val g = gatt ?: return false
         val c = writeChar ?: return false
-        var ok = attemptWrite(g, c, payload)
-        if (!ok && preferNoResponse) {
-            preferNoResponse = false
-            ok = attemptWrite(g, c, payload)
-        }
-        writeText = if (ok) {
-            if (preferNoResponse) "无响应写入 · ok" else "有响应写入 · ok"
-        } else {
-            "写入被拒"
+        val ok = attemptWrite(g, c, payload)
+        writeText = when {
+            !ok -> "写入被拒"
+            preferNoResponse -> "无响应写入 · ok"
+            else -> "有响应写入 · ok"
         }
         return ok
     }
@@ -397,27 +450,42 @@ class BleManager(private val context: Context) {
         if (!subscribed) return
         val g = gatt ?: return
         val c = writeChar ?: return
-        val anchor = if (lastFrameAt > 0) lastFrameAt else streamStartAt
-        if (now - anchor < 3500) return
-        if (handshakes >= 4) {
+        val anchor = if (lastFrameAt > 0) lastFrameAt else attemptStartAt
+        if (now - anchor < 2500) return
+        if (attempt >= 3) {
             if (phase != BlePhase.Failed) {
                 phase = BlePhase.Failed
-                status = "设备始终未回包，请断开后重连"
+                status = "四种组合均无回包，请断开后重连"
                 timeoutCount += 1
             }
             return
         }
-        handshakes += 1
-        rebuildCount = handshakes
+        attempt += 1
+        rebuildCount = attempt
         timeoutCount += 1
         buffer = ByteArray(0)
-        streamStartAt = now
-        if (handshakes % 2 == 0) preferNoResponse = !preferNoResponse
-        if (handshakes >= 3) indicateMode = !indicateMode
-        status = "无回包，重新握手 #" + handshakes
-        try { g.setCharacteristicNotification(c, true) } catch (e: Exception) { }
-        writeCccd(g, c)
+        attemptStartAt = now
+        when (attempt) {
+            1 -> preferNoResponse = false
+            2 -> {
+                preferNoResponse = true
+                indicateMode = true
+                writeCccd(g, c)
+            }
+            3 -> {
+                preferNoResponse = false
+                indicateMode = true
+            }
+        }
+        comboText = comboName()
+        status = "无回包，切换组合 #" + attempt + "：" + comboText
         sendDeviceInfo()
+    }
+
+    private fun comboName(): String {
+        val w = if (preferNoResponse) "WNR" else "WR"
+        val n = if (indicateMode) "Indicate" else "Notify"
+        return w + " + " + n
     }
 
     private fun ingest(bytes: ByteArray) {
@@ -464,7 +532,7 @@ class BleManager(private val context: Context) {
     private fun handleFrame(frame: ByteArray) {
         val now = System.currentTimeMillis()
         lastFrameAt = now
-        handshakes = 0
+        attempt = 0
         val type = frame[4].toInt() and 0xFF
         lastFrameType = String.format("0x%02X", type)
         if (type == 0x02) {
@@ -478,7 +546,7 @@ class BleManager(private val context: Context) {
             frameTimes.add(now)
             info = parsed
             phase = BlePhase.Ready
-            status = "已连通 · 数据正常"
+            status = "已连通 · 数据正常（" + comboText + "）"
         } else {
             otherFrames += 1
             if (type == 0x03) {
@@ -522,17 +590,21 @@ class BleManager(private val context: Context) {
         return sb.toString()
     }
 
+    fun sendProbe() {
+        sendDeviceInfo()
+    }
+
     fun resubscribe() {
         val g = gatt ?: return
         val c = writeChar ?: return
-        handshakes = 0
+        attempt = 0
         timeoutCount = 0
         rebuildCount = 0
-        subscribed = false
         preferNoResponse = true
         indicateMode = false
+        applyProperties(c)
         buffer = ByteArray(0)
-        streamStartAt = System.currentTimeMillis()
+        attemptStartAt = System.currentTimeMillis()
         status = "重新订阅中…"
         try { g.setCharacteristicNotification(c, true) } catch (e: Exception) { }
         writeCccd(g, c)
@@ -553,6 +625,7 @@ class BleManager(private val context: Context) {
 
     fun release() {
         stopPolling()
+        handler.removeCallbacks(discoveryGuard)
         try { disconnect() } catch (e: Exception) { }
     }
 }
