@@ -115,7 +115,7 @@ fun SettingsScreen(ble: BleManager) {
         JkCard("当前版本") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("极空储能 Android", fontSize = 13.sp, color = Jk.label)
-                Text("2.2.0", fontSize = 13.sp, color = Jk.accentAlt, fontWeight = FontWeight.SemiBold)
+                Text("2.3.0", fontSize = 13.sp, color = Jk.accentAlt, fontWeight = FontWeight.SemiBold)
             }
             Text("协议：FFE0 / FFE1 · 300 字节帧 · sum8 校验", fontSize = 10.sp, color = Jk.sub)
             Text("命令：0x96 / 0x92 电芯，0x97 设备信息", fontSize = 10.sp, color = Jk.sub)
@@ -134,7 +134,7 @@ fun SettingsScreen(ble: BleManager) {
 
 private fun diagnostics(ble: BleManager): String {
     val sb = StringBuilder()
-    sb.appendLine("JK-BMS Android 2.2.0 诊断")
+    sb.appendLine("JK-BMS Android 2.3.0 诊断")
     sb.appendLine("theme=" + AppPrefs.themeMode.name + " poll=" + AppPrefs.pollMs + "ms")
     sb.appendLine("device=" + ble.deviceName)
     sb.appendLine("phase=" + ble.phase + " status=" + ble.status)
