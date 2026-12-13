@@ -50,10 +50,10 @@ fun BluetoothScreen(ble: BleManager) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1f)) { MetricCell("已发请求", ble.txCount.toString()) }
-                Box(modifier = Modifier.weight(1f)) { MetricCell("无回包", ble.timeoutCount.toString(), if (ble.timeoutCount > 0) Jk.warning else Jk.label) }
+                Box(modifier = Modifier.weight(1f)) { MetricCell("校验失败", ble.badChecksum.toString(), if (ble.badChecksum > 0) Jk.warning else Jk.label) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Box(modifier = Modifier.weight(1f)) { MetricCell("数据命令", "0x92 + 0x97") }
+                Box(modifier = Modifier.weight(1f)) { MetricCell("数据命令", ble.cmdText, Jk.accentAlt) }
                 Box(modifier = Modifier.weight(1f)) { MetricCell("最后帧类型", ble.lastFrameType) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -64,7 +64,8 @@ fun BluetoothScreen(ble: BleManager) {
                 Box(modifier = Modifier.weight(1f)) { MetricCell("写入", ble.writeText) }
                 Box(modifier = Modifier.weight(1f)) { MetricCell("回调次数", ble.callbackCount.toString()) }
             }
-            Text("重建 " + ble.rebuildCount + " 次", fontSize = 10.sp, color = Jk.sub)
+            Text("重建 " + ble.rebuildCount + " 次 · 无回包 " + ble.timeoutCount + " 次", fontSize = 10.sp, color = Jk.sub)
+            Text("首包 " + ble.firstRxHex, fontSize = 9.sp, color = Jk.sub)
             Text("发送 " + ble.lastTxHex, fontSize = 9.sp, color = Jk.sub)
             Text("接收 " + ble.lastRxHex, fontSize = 9.sp, color = if (ble.lastRxHex == "--") Jk.sub else Jk.accentAlt)
         }
@@ -91,7 +92,7 @@ fun BluetoothScreen(ble: BleManager) {
                 shape = RoundedCornerShape(12.dp)
             ) { Text("重新订阅（不重连）", fontSize = 13.sp) }
             Text(
-                "连接后自动开启通知并发送 0x97 + 0x92；若 3.5 秒无回包会自动换写类型/换订阅方式重试，最多 4 次。",
+                "先发 0x97 叫醒链路，然后 0x96 / 0x92 交替轮询；哪一个收到 0x02 就锁定哪一个。收到字节但没有合法帧请看“校验失败”。",
                 fontSize = 10.sp,
                 color = Jk.sub
             )
