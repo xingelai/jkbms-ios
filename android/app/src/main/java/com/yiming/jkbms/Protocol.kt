@@ -74,6 +74,13 @@ object Proto {
         temps[4] = i16(f, 256) / 10.0
         temps[5] = i16(f, 254) / 10.0
 
+        // 198/199 只是“充电/放电 MOS 允许”，两块 MOS 通常都开着，不能用它判断当前在充还是在放。
+        // 本机固件约定：充电电流为负、放电电流为正；再叠加 0.5 A 死区过滤静置噪声。
+        val chargeMosOn = (f[198].toInt() and 0xFF) == 1
+        val dischargeMosOn = (f[199].toInt() and 0xFF) == 1
+        val chargingNow = chargeMosOn && current < -0.5
+        val dischargingNow = dischargeMosOn && current > 0.5
+
         return CellInfo(
             voltage = voltage,
             current = current,
@@ -93,8 +100,8 @@ object Proto {
             maxIndex = maxIdx,
             minV = minV,
             maxV = maxV,
-            charging = (f[198].toInt() and 0xFF) == 1,
-            discharging = (f[199].toInt() and 0xFF) == 1,
+            charging = chargingNow,
+            discharging = dischargingNow,
             balancing = (f[201].toInt() and 0xFF) == 1,
             heating = (f[215].toInt() and 0xFF) == 1,
             alarmMask = u32(f, 166)
