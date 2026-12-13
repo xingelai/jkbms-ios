@@ -59,26 +59,37 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+/**
+ * 全站色板。dark 由 AppRoot 在每次组合前写入，切换主题时 AppRoot 用 key(dark)
+ * 让整棵子树重建，因此这里用普通变量即可，不需要快照状态。
+ */
 object Jk {
-    val bg = Color(0xFF080B11)
-    val bgLift = Color(0xFF101722)
-    val card = Color(0xFF141B25)
-    val cardTop = Color(0xFF1A2230)
-    val hairline = Color(0x14FFFFFF)
-    val label = Color(0xFFF3F6FA)
-    val sub = Color(0xFF7F8C9E)
-    val track = Color(0xFF2A323E)
-    val accent = Color(0xFF4C8DFF)
-    val accentAlt = Color(0xFF35D0BA)
-    val violet = Color(0xFF9186FF)
-    val gold = Color(0xFFFFC85C)
-    val success = Color(0xFF2ED573)
-    val warning = Color(0xFFFFB020)
-    val danger = Color(0xFFFF5A5F)
+    var dark: Boolean = true
 
-    val backdrop = Brush.verticalGradient(
-        listOf(Color(0xFF0B1220), Color(0xFF080B11), Color(0xFF07090E))
-    )
+    val bg: Color get() = if (dark) Color(0xFF080B11) else Color(0xFFF1F5FB)
+    val bgLift: Color get() = if (dark) Color(0xFF101722) else Color(0xFFFFFFFF)
+    val card: Color get() = if (dark) Color(0xFF141B25) else Color(0xFFFAFCFF)
+    val cardTop: Color get() = if (dark) Color(0xFF1A2230) else Color(0xFFFFFFFF)
+    val hairline: Color get() = if (dark) Color(0x14FFFFFF) else Color(0x140E1826)
+    val label: Color get() = if (dark) Color(0xFFF3F6FA) else Color(0xFF0E1826)
+    val sub: Color get() = if (dark) Color(0xFF7F8C9E) else Color(0xFF6C7A8D)
+    val track: Color get() = if (dark) Color(0xFF2A323E) else Color(0xFFDBE3EF)
+    val accent: Color get() = if (dark) Color(0xFF4C8DFF) else Color(0xFF2F6BFF)
+    val accentAlt: Color get() = if (dark) Color(0xFF35D0BA) else Color(0xFF0BA894)
+    val violet: Color get() = if (dark) Color(0xFF9186FF) else Color(0xFF6B5CE6)
+    val gold: Color get() = if (dark) Color(0xFFFFC85C) else Color(0xFFC48800)
+    val success: Color get() = if (dark) Color(0xFF2ED573) else Color(0xFF10A15A)
+    val warning: Color get() = if (dark) Color(0xFFFFB020) else Color(0xFFCB7C00)
+    val danger: Color get() = if (dark) Color(0xFFFF5A5F) else Color(0xFFD93A46)
+    val grid: Color get() = if (dark) Color(0x14FFFFFF) else Color(0x120E1826)
+    val shimmer: Color get() = if (dark) Color(0x24FFFFFF) else Color(0x1F1B3A5C)
+
+    val backdrop: Brush
+        get() = if (dark) {
+            Brush.verticalGradient(listOf(Color(0xFF0B1220), Color(0xFF080B11), Color(0xFF07090E)))
+        } else {
+            Brush.verticalGradient(listOf(Color(0xFFF8FBFF), Color(0xFFF0F4FB), Color(0xFFE7EDF7)))
+        }
 
     fun socColor(soc: Int): Color = when {
         soc >= 60 -> success
@@ -331,7 +342,7 @@ fun BatteryBar(fraction: Float, color: Color, height: Dp = 58.dp) {
         if (lit > 3) {
             drawRect(
                 brush = Brush.horizontalGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.14f), Color.Transparent),
+                    listOf(Color.Transparent, Jk.shimmer, Color.Transparent),
                     startX = sx - 44f,
                     endX = sx + 44f
                 ),
