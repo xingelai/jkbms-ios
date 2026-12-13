@@ -48,10 +48,13 @@ class BleManager(private val context: Context) {
     var charProps by mutableStateOf("--")
     var rebuildCount by mutableStateOf(0)
     var callbackCount by mutableStateOf(0)
-    var comboText by mutableStateOf("WNR + Notify")
+    var cmdText by mutableStateOf("0x96 / 0x92 轮换")
+    var badChecksum by mutableStateOf(0)
+    var firstRxHex by mutableStateOf("--")
 
     private val handler = Handler(Looper.getMainLooper())
     private var counter = 0
+    private var tick = 0
     private var buffer = ByteArray(0)
     private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
@@ -67,6 +70,8 @@ class BleManager(private val context: Context) {
     private var subscribed = false
     private var attempt = 0
     private var discoveryRetry = 0
+    private var lockedCmd: Cmd? = null
+    private var lastCmd: Cmd? = null
 
     private val manager: BluetoothManager =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
@@ -157,7 +162,9 @@ class BleManager(private val context: Context) {
         txCount = 0
         timeoutCount = 0
         callbackCount = 0
+        badChecksum = 0
         fps = 0.0
+        tick = 0
         info = null
         buffer = ByteArray(0)
         frameTimes.clear()
@@ -166,12 +173,15 @@ class BleManager(private val context: Context) {
         lastFrameType = "--"
         lastRxHex = "--"
         lastTxHex = "--"
+        firstRxHex = "--"
         subscribeText = "--"
         writeText = "--"
         charProps = "--"
+        cmdText = "0x96 / 0x92 轮换"
+        lockedCmd = null
+        lastCmd = null
         preferNoResponse = true
         indicateMode = false
-        comboText = "WNR + Notify"
 
         val device = adapter.getRemoteDevice(item.id)
         deviceName = item.name
@@ -250,12 +260,9 @@ class BleManager(private val context: Context) {
                 }
             } else {
                 subscribeText = "CCCD 写入失败 " + statusCode
+                indicateMode = false
                 val c = writeChar
-                if (c != null && !indicateMode) {
-                    indicateMode = true
-                    comboText = comboName()
-                    writeCccd(g, c)
-                } else {
+                if (c != null) writeCccd(g, c) else {
                     phase = BlePhase.Failed
                     status = "订阅失败，请断开重连"
                 }
@@ -309,7 +316,6 @@ class BleManager(private val context: Context) {
         preferNoResponse = (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
         indicateMode = (c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0 &&
             (c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
-        comboText = comboName()
     }
 
     @SuppressLint("MissingPermission")
@@ -378,6 +384,8 @@ class BleManager(private val context: Context) {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
+            tick += 1
+            if (tick % 10 == 0) sendDeviceInfo()
             sendCellRequest()
             refreshRate()
             checkStall(System.currentTimeMillis())
@@ -397,9 +405,11 @@ class BleManager(private val context: Context) {
     }
 
     private fun sendCellRequest() {
-        val payload = Proto.makeCommand(Cmd.CELL, counter)
+        val cmd = lockedCmd ?: if (tick % 2 == 0) Cmd.CELL_ALT else Cmd.CELL
+        val payload = Proto.makeCommand(cmd, counter)
         counter = (counter + 1) and 0xFF
         if (!writeBytes(payload)) return
+        lastCmd = cmd
         lastTxHex = hexOf(payload)
         txCount += 1
         lastSendAt = System.currentTimeMillis()
@@ -450,13 +460,13 @@ class BleManager(private val context: Context) {
         if (!subscribed) return
         val g = gatt ?: return
         val c = writeChar ?: return
+        if (lockedCmd != null) return
         val anchor = if (lastFrameAt > 0) lastFrameAt else attemptStartAt
-        if (now - anchor < 2500) return
-        if (attempt >= 3) {
+        if (now - anchor < 4000) return
+        if (attempt >= 1) {
             if (phase != BlePhase.Failed) {
                 phase = BlePhase.Failed
-                status = "四种组合均无回包，请断开后重连"
-                timeoutCount += 1
+                status = "无电芯帧：0x96 / 0x92 均无应答"
             }
             return
         }
@@ -465,33 +475,16 @@ class BleManager(private val context: Context) {
         timeoutCount += 1
         buffer = ByteArray(0)
         attemptStartAt = now
-        when (attempt) {
-            1 -> preferNoResponse = false
-            2 -> {
-                preferNoResponse = true
-                indicateMode = true
-                writeCccd(g, c)
-            }
-            3 -> {
-                preferNoResponse = false
-                indicateMode = true
-            }
-        }
-        comboText = comboName()
-        status = "无回包，切换组合 #" + attempt + "：" + comboText
+        preferNoResponse = !preferNoResponse
+        status = "切到有响应写入，再试 0x96 / 0x92…"
         sendDeviceInfo()
-    }
-
-    private fun comboName(): String {
-        val w = if (preferNoResponse) "WNR" else "WR"
-        val n = if (indicateMode) "Indicate" else "Notify"
-        return w + " + " + n
     }
 
     private fun ingest(bytes: ByteArray) {
         callbackCount += 1
         if (bytes.isEmpty()) return
         lastRxHex = hexOf(bytes)
+        if (firstRxHex == "--") firstRxHex = hexOf(bytes)
         buffer += bytes
         if (buffer.size > Proto.FRAME * 8) {
             buffer = buffer.copyOfRange(buffer.size - Proto.FRAME * 8, buffer.size)
@@ -511,6 +504,7 @@ class BleManager(private val context: Context) {
                 buffer = buffer.copyOfRange(Proto.FRAME, buffer.size)
                 handleFrame(frame)
             } else {
+                badChecksum += 1
                 buffer = buffer.copyOfRange(1, buffer.size)
             }
         }
@@ -532,7 +526,6 @@ class BleManager(private val context: Context) {
     private fun handleFrame(frame: ByteArray) {
         val now = System.currentTimeMillis()
         lastFrameAt = now
-        attempt = 0
         val type = frame[4].toInt() and 0xFF
         lastFrameType = String.format("0x%02X", type)
         if (type == 0x02) {
@@ -546,7 +539,12 @@ class BleManager(private val context: Context) {
             frameTimes.add(now)
             info = parsed
             phase = BlePhase.Ready
-            status = "已连通 · 数据正常（" + comboText + "）"
+            val cmd = lastCmd
+            if (cmd != null && lockedCmd == null) {
+                lockedCmd = cmd
+                cmdText = "锁定 0x" + String.format("%02X", cmd.value)
+            }
+            status = "已连通 · 数据正常"
         } else {
             otherFrames += 1
             if (type == 0x03) {
