@@ -1,6 +1,7 @@
 package com.yiming.jkbms
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Settings
@@ -43,9 +45,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,12 +59,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
 
@@ -70,9 +78,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppPrefs.load(applicationContext)
         ble = BleManager(applicationContext)
+        ble.setPollInterval(AppPrefs.pollMs)
         requestPermissions()
-        setContent { AppRoot(ble) }
+        setContent { AppRoot(ble, this) }
     }
 
     private fun requestPermissions() {
@@ -94,17 +104,50 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AppRoot(ble: BleManager) {
+fun AppRoot(ble: BleManager, activity: Activity) {
     var tab by remember { mutableStateOf(0) }
-    val scheme = darkColorScheme(
-        primary = Jk.accent,
-        secondary = Jk.accentAlt,
-        background = Jk.bg,
-        surface = Jk.card,
-        onPrimary = Color.White,
-        onBackground = Jk.label,
-        onSurface = Jk.label
-    )
+    val view = LocalView.current
+    val systemDark = isSystemInDarkTheme()
+    val mode = AppPrefs.themeMode
+    val dark = when (mode) {
+        ThemeMode.System -> systemDark
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
+    // 在进入子树组合前把当前明暗写进色板；切换时由 key(dark) 触发整体重绘
+    Jk.dark = dark
+
+    val scheme = if (dark) {
+        darkColorScheme(
+            primary = Jk.accent,
+            secondary = Jk.accentAlt,
+            background = Jk.bg,
+            surface = Jk.card,
+            onPrimary = Color.White,
+            onBackground = Jk.label,
+            onSurface = Jk.label
+        )
+    } else {
+        lightColorScheme(
+            primary = Jk.accent,
+            secondary = Jk.accentAlt,
+            background = Jk.bg,
+            surface = Jk.card,
+            onPrimary = Color.White,
+            onBackground = Jk.label,
+            onSurface = Jk.label
+        )
+    }
+
+    SideEffect {
+        val window = activity.window
+        window.statusBarColor = Jk.bg.toArgb()
+        window.navigationBarColor = Jk.bg.toArgb()
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
 
     LaunchedEffect(ble.info) {
         val i = ble.info
@@ -124,33 +167,35 @@ fun AppRoot(ble: BleManager) {
     }
 
     MaterialTheme(colorScheme = scheme) {
-        Scaffold(
-            containerColor = Jk.bg,
-            bottomBar = { GlassBottomBar(tab) { tab = it } }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                AnimatedContent(
-                    targetState = tab,
-                    transitionSpec = {
-                        val forward = targetState > initialState
-                        (
-                            slideInHorizontally(tween(260)) { w -> if (forward) w / 6 else -w / 6 } + fadeIn(tween(220))
-                            ).togetherWith(
-                            slideOutHorizontally(tween(220)) { w -> if (forward) -w / 10 else w / 10 } + fadeOut(tween(160))
-                        )
-                    },
-                    label = "tabContent",
-                    modifier = Modifier.fillMaxSize()
-                ) { index ->
-                    when (index) {
-                        0 -> HomeScreen(ble)
-                        1 -> ChartsScreen(ble)
-                        2 -> BluetoothScreen(ble)
-                        else -> SettingsScreen(ble)
+        key(dark) {
+            Scaffold(
+                containerColor = Jk.bg,
+                bottomBar = { GlassBottomBar(tab) { tab = it } }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    AnimatedContent(
+                        targetState = tab,
+                        transitionSpec = {
+                            val forward = targetState > initialState
+                            (
+                                slideInHorizontally(tween(260)) { w -> if (forward) w / 6 else -w / 6 } + fadeIn(tween(220))
+                                ).togetherWith(
+                                slideOutHorizontally(tween(220)) { w -> if (forward) -w / 10 else w / 10 } + fadeOut(tween(160))
+                            )
+                        },
+                        label = "tabContent",
+                        modifier = Modifier.fillMaxSize()
+                    ) { index ->
+                        when (index) {
+                            0 -> HomeScreen(ble)
+                            1 -> ChartsScreen(ble)
+                            2 -> BluetoothScreen(ble)
+                            else -> SettingsScreen(ble)
+                        }
                     }
                 }
             }
@@ -170,7 +215,7 @@ private fun GlassBottomBar(tab: Int, onSelect: (Int) -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(Color(0x12FFFFFF))
+                .background(Jk.hairline)
         )
         Row(
             modifier = Modifier

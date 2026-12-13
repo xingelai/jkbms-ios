@@ -3,7 +3,10 @@ package com.yiming.jkbms
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +35,6 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 fun SettingsScreen(ble: BleManager) {
-    var rate by remember { mutableStateOf(400L) }
     var copied by remember { mutableStateOf(false) }
     var cleared by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -48,14 +51,47 @@ fun SettingsScreen(ble: BleManager) {
     ) {
         Text("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Jk.label)
 
+        JkCard("外观", accent = Jk.violet) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Jk.bg.copy(alpha = 0.6f))
+                    .border(1.dp, Jk.hairline, RoundedCornerShape(14.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                ThemeMode.values().forEach { mode ->
+                    Segment(
+                        label = mode.label,
+                        selected = AppPrefs.themeMode == mode,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        tap()
+                        AppPrefs.setTheme(context, mode)
+                    }
+                }
+            }
+            Text(AppPrefs.themeMode.desc, fontSize = 10.sp, color = Jk.sub)
+        }
+
         JkCard("采集频率", accent = Jk.accent) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                RateButton("250 ms", rate == 250L, Modifier.weight(1f)) { tap(); rate = 250L; ble.setPollInterval(250L) }
-                RateButton("400 ms", rate == 400L, Modifier.weight(1f)) { tap(); rate = 400L; ble.setPollInterval(400L) }
-                RateButton("1000 ms", rate == 1000L, Modifier.weight(1f)) { tap(); rate = 1000L; ble.setPollInterval(1000L) }
+                AppPrefs.POLL_CHOICES.forEach { ms ->
+                    RateButton(
+                        label = ms.toString() + " ms",
+                        selected = AppPrefs.pollMs == ms,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        tap()
+                        AppPrefs.setPoll(context, ms)
+                        ble.setPollInterval(ms)
+                    }
+                }
             }
             Text(
-                "默认 400 ms；帧率低可试 250 ms，信道拥挤则回 1000 ms。",
+                "默认 1000 ms：请求最省、信道最宽松，长时间挂机也稳。" +
+                    "想要更跟手可切 400 ms，250 ms 只适合短时抢帧。",
                 fontSize = 10.sp,
                 color = Jk.sub
             )
@@ -79,7 +115,7 @@ fun SettingsScreen(ble: BleManager) {
         JkCard("当前版本") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("极空储能 Android", fontSize = 13.sp, color = Jk.label)
-                Text("2.1.0", fontSize = 13.sp, color = Jk.accentAlt, fontWeight = FontWeight.SemiBold)
+                Text("2.2.0", fontSize = 13.sp, color = Jk.accentAlt, fontWeight = FontWeight.SemiBold)
             }
             Text("协议：FFE0 / FFE1 · 300 字节帧 · sum8 校验", fontSize = 10.sp, color = Jk.sub)
             Text("命令：0x96 / 0x92 电芯，0x97 设备信息", fontSize = 10.sp, color = Jk.sub)
@@ -98,7 +134,8 @@ fun SettingsScreen(ble: BleManager) {
 
 private fun diagnostics(ble: BleManager): String {
     val sb = StringBuilder()
-    sb.appendLine("JK-BMS Android 2.1.0 诊断")
+    sb.appendLine("JK-BMS Android 2.2.0 诊断")
+    sb.appendLine("theme=" + AppPrefs.themeMode.name + " poll=" + AppPrefs.pollMs + "ms")
     sb.appendLine("device=" + ble.deviceName)
     sb.appendLine("phase=" + ble.phase + " status=" + ble.status)
     sb.appendLine("cmd=" + ble.cmdText)
@@ -131,6 +168,41 @@ private fun ActionRow(title: String, hint: String, onClick: () -> Unit) {
     ) {
         Text(title, fontSize = 13.sp, color = Jk.label)
         Text(hint, fontSize = 11.sp, color = Jk.accentAlt)
+    }
+}
+
+@Composable
+private fun Segment(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(11.dp)
+    val bg by animateColorAsState(
+        targetValue = if (selected) Jk.accent else Color.Transparent,
+        animationSpec = tween(180),
+        label = "segBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) Color.White else Jk.sub,
+        animationSpec = tween(180),
+        label = "segFg"
+    )
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .clickable { onClick() }
+            .padding(vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = fg,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 

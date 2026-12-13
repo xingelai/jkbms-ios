@@ -168,7 +168,7 @@ private fun MiniMetric(label: String, value: String) {
 private fun ChartCanvas(values: List<Float>, color: Color, unit: String) {
     Box(modifier = Modifier.fillMaxWidth().height(190.dp)) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val gridColor = Color(0x14FFFFFF)
+            val gridColor = Jk.grid
             for (i in 0..4) {
                 val y = size.height * i / 4f
                 drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
