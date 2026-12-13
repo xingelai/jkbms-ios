@@ -329,6 +329,11 @@ private fun FlowCard(info: CellInfo?) {
             watts = if (discharging) watts else 0.0,
             intensity = if (discharging) intensity else 0f
         )
+        Text(
+            "两栏共用电池端电流传感器，同一时刻只有一路在流通。",
+            fontSize = 9.sp,
+            color = Jk.sub
+        )
     }
 }
 
@@ -372,15 +377,17 @@ private fun EnergyFlowCard(
                 )
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = if (active) Proto.fmt(amps, 2) else "0.00",
+                        text = if (active) Proto.fmt(amps, 2) else "—",
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         color = ink
                     )
-                    Text("A", fontSize = 10.sp, color = Jk.sub, modifier = Modifier.padding(bottom = 3.dp))
+                    if (active) {
+                        Text("A", fontSize = 10.sp, color = Jk.sub, modifier = Modifier.padding(bottom = 3.dp))
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
-                        text = if (active) Proto.fmt(watts, 0) + " W" else "--",
+                        text = if (active) Proto.fmt(watts, 0) + " W" else "",
                         fontSize = 10.sp,
                         color = Jk.sub
                     )
