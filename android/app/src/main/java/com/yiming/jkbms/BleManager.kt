@@ -51,6 +51,11 @@ class BleManager(private val context: Context) {
     var cmdText by mutableStateOf("0x96 / 0x92 轮换")
     var badChecksum by mutableStateOf(0)
     var firstRxHex by mutableStateOf("--")
+    var lastFrameHead by mutableStateOf("--")
+    var f01 by mutableStateOf(0)
+    var f02 by mutableStateOf(0)
+    var f03 by mutableStateOf(0)
+    var passiveText by mutableStateOf("--")
 
     private val handler = Handler(Looper.getMainLooper())
     private var counter = 0
@@ -62,8 +67,10 @@ class BleManager(private val context: Context) {
     private var lastFrameAt = 0L
     private var lastCellAt = 0L
     private var attemptStartAt = 0L
+    private var passiveCells = 0
+    private var passiveOther = 0
     private val frameTimes = ArrayList<Long>()
-    private var pollInterval = 500L
+    private var pollInterval = 400L
 
     private var preferNoResponse = true
     private var indicateMode = false
@@ -159,21 +166,28 @@ class BleManager(private val context: Context) {
         rebuildCount = 0
         cellFrames = 0
         otherFrames = 0
+        f01 = 0
+        f02 = 0
+        f03 = 0
         txCount = 0
         timeoutCount = 0
         callbackCount = 0
         badChecksum = 0
         fps = 0.0
         tick = 0
+        passiveCells = 0
+        passiveOther = 0
         info = null
         buffer = ByteArray(0)
         frameTimes.clear()
         lastFrameAt = 0L
         attemptStartAt = System.currentTimeMillis()
         lastFrameType = "--"
+        lastFrameHead = "--"
         lastRxHex = "--"
         lastTxHex = "--"
         firstRxHex = "--"
+        passiveText = "--"
         subscribeText = "--"
         writeText = "--"
         charProps = "--"
@@ -358,13 +372,23 @@ class BleManager(private val context: Context) {
 
     private fun beginStream() {
         phase = BlePhase.Ready
-        status = "已连通 · 等待数据"
+        status = "已连通 · 被动监听 3 秒"
         buffer = ByteArray(0)
         attemptStartAt = System.currentTimeMillis()
         lastCellAt = attemptStartAt
-        sendDeviceInfo()
-        startPolling()
-        handler.postDelayed({ tryMtu() }, 400)
+        passiveCells = 0
+        passiveOther = 0
+        handler.postDelayed({
+            passiveText = "被动 3s：电芯 " + passiveCells + " / 其它 " + passiveOther
+            if (passiveCells > 0) {
+                status = "设备主动推送 · 数据正常"
+                startPolling()
+            } else {
+                status = "被动无数据，开始轮询"
+                sendDeviceInfo()
+                startPolling()
+            }
+        }, 3000)
     }
 
     @SuppressLint("MissingPermission")
@@ -375,7 +399,7 @@ class BleManager(private val context: Context) {
 
     private fun startPolling() {
         stopPolling()
-        handler.postDelayed(pollRunnable, 150)
+        handler.postDelayed(pollRunnable, 120)
     }
 
     private fun stopPolling() {
@@ -452,8 +476,8 @@ class BleManager(private val context: Context) {
 
     private fun refreshRate() {
         val now = System.currentTimeMillis()
-        frameTimes.removeAll { now - it > 3000 }
-        fps = frameTimes.size / 3.0
+        frameTimes.removeAll { now - it > 5000 }
+        fps = frameTimes.size / 5.0
     }
 
     private fun checkStall(now: Long) {
@@ -462,7 +486,7 @@ class BleManager(private val context: Context) {
         val c = writeChar ?: return
         if (lockedCmd != null) return
         val anchor = if (lastFrameAt > 0) lastFrameAt else attemptStartAt
-        if (now - anchor < 4000) return
+        if (now - anchor < 6000) return
         if (attempt >= 1) {
             if (phase != BlePhase.Failed) {
                 phase = BlePhase.Failed
@@ -486,11 +510,11 @@ class BleManager(private val context: Context) {
         lastRxHex = hexOf(bytes)
         if (firstRxHex == "--") firstRxHex = hexOf(bytes)
         buffer += bytes
-        if (buffer.size > Proto.FRAME * 8) {
-            buffer = buffer.copyOfRange(buffer.size - Proto.FRAME * 8, buffer.size)
+        if (buffer.size > Proto.FRAME * 16) {
+            buffer = buffer.copyOfRange(buffer.size - Proto.FRAME * 16, buffer.size)
         }
         var rounds = 0
-        while (rounds < 16) {
+        while (rounds < 24) {
             rounds += 1
             val offset = headerOffset()
             if (offset < 0) {
@@ -528,10 +552,17 @@ class BleManager(private val context: Context) {
         lastFrameAt = now
         val type = frame[4].toInt() and 0xFF
         lastFrameType = String.format("0x%02X", type)
+        lastFrameHead = hexOfHead(frame)
+        when (type) {
+            0x01 -> f01 += 1
+            0x02 -> f02 += 1
+            0x03 -> f03 += 1
+        }
         if (type == 0x02) {
             val parsed = Proto.parseCellInfo(frame)
             if (parsed == null) {
                 otherFrames += 1
+                passiveOther += 1
                 return
             }
             cellFrames += 1
@@ -543,10 +574,12 @@ class BleManager(private val context: Context) {
             if (cmd != null && lockedCmd == null) {
                 lockedCmd = cmd
                 cmdText = "锁定 0x" + String.format("%02X", cmd.value)
+            } else if (lockedCmd == null) {
+                cmdText = "设备主动推送"
             }
-            status = "已连通 · 数据正常"
         } else {
             otherFrames += 1
+            passiveOther += 1
             if (type == 0x03) {
                 val name = readString(frame, 46, 16)
                 if (name.isNotEmpty()) deviceName = name
@@ -560,6 +593,17 @@ class BleManager(private val context: Context) {
             val b = frame[offset + i].toInt() and 0xFF
             if (b == 0) break
             sb.append(b.toChar())
+        }
+        return sb.toString()
+    }
+
+    private fun hexOfHead(frame: ByteArray): String {
+        val sb = StringBuilder()
+        for (i in 0 until 12) {
+            if (i > 0) sb.append(' ')
+            val v = frame[i].toInt() and 0xFF
+            if (v < 16) sb.append('0')
+            sb.append(Integer.toHexString(v).uppercase())
         }
         return sb.toString()
     }
